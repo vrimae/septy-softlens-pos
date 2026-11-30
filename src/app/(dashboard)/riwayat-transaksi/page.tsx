@@ -606,7 +606,7 @@ export default function RiwayatTransaksiPage() {
                 </p>
               </div>
 
-              <DialogFooter className="pt-2 flex flex-col gap-2">
+              <div className="pt-2 flex flex-col gap-2 w-full">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
                   <Button
                     disabled={isBluetoothPrinting}
@@ -648,7 +648,7 @@ export default function RiwayatTransaksiPage() {
                     <Printer className="h-4 w-4 mr-1.5" /> {isPrinting ? "Membuka..." : "3. Cetak Dialog Chrome (USB)"}
                   </Button>
                 </div>
-              </DialogFooter>
+              </div>
             </div>
           )}
         </DialogContent>
