@@ -394,14 +394,14 @@ export default function RiwayatTransaksiPage() {
         <Table>
           <TableHeader>
             <TableRow className="bg-gray-50 dark:bg-[#1e2329]/50 hover:bg-gray-50 dark:hover:bg-[#2a303c] border-b-0 border-t border-gray-100 dark:border-gray-800/50">
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6">No. Struk & Waktu</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Petugas & Role</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Pelanggan</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Metode Bayar</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-right">Total Pembayaran</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Upselling</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Status</TableHead>
-              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Aksi</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 whitespace-nowrap">No. Struk & Waktu</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Petugas & Role</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Pelanggan</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Metode Bayar</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-right whitespace-nowrap">Total Pembayaran</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Upselling</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Status</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Aksi</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -430,8 +430,8 @@ export default function RiwayatTransaksiPage() {
 
                 return (
                   <TableRow key={t.id} className="border-b border-gray-50 hover:bg-gray-50 dark:hover:bg-[#2a303c] dark:bg-[#1e2329]/50">
-                    <TableCell className="px-6 py-4">
-                      <p className="font-bold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                    <TableCell className="px-3 py-3 whitespace-nowrap">
+                      <p className="font-bold text-gray-900 dark:text-gray-100 flex items-center gap-1.5 text-xs">
                         <span className="select-all">{t.receipt_number}</span>
                         <button
                           onClick={() => copyReceipt(t.receipt_number)}
@@ -445,7 +445,7 @@ export default function RiwayatTransaksiPage() {
                           )}
                         </button>
                       </p>
-                      <p className="text-xs text-gray-400">
+                      <p className="text-[11px] text-gray-400">
                         {new Date(t.created_at).toLocaleDateString("id-ID", {
                           day: "numeric",
                           month: "short",
@@ -455,7 +455,7 @@ export default function RiwayatTransaksiPage() {
                         })}
                       </p>
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center">
+                    <TableCell className="px-3 py-3 text-center whitespace-nowrap">
                       <p className="font-semibold text-gray-800 dark:text-gray-200 text-xs">
                         {t.cashier?.full_name || "Kasir Toko"}
                       </p>
@@ -463,21 +463,21 @@ export default function RiwayatTransaksiPage() {
                         {roleName}
                       </span>
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center font-semibold text-gray-800 dark:text-gray-200">
+                    <TableCell className="px-3 py-3 text-center font-semibold text-gray-800 dark:text-gray-200 text-xs">
                       {t.customers?.name || "Umum / Regular"}
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center">
-                      <span className="bg-slate-100 dark:bg-[#2a303c] text-blue-700 dark:text-blue-400 font-bold text-xs px-2.5 py-1 rounded-md">
+                    <TableCell className="px-3 py-3 text-center whitespace-nowrap">
+                      <span className="bg-slate-100 dark:bg-[#2a303c] text-blue-700 dark:text-blue-400 font-bold text-[11px] px-2 py-0.5 rounded-md">
                         {t.payment_method}
                       </span>
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-right font-semibold text-gray-900 dark:text-gray-100">
+                    <TableCell className="px-3 py-3 text-right font-semibold text-gray-900 dark:text-gray-100 text-xs whitespace-nowrap">
                       Rp {t.total_amount?.toLocaleString("id-ID")}
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center">
+                    <TableCell className="px-3 py-3 text-center whitespace-nowrap">
                       {isUpsellingTrx(t) ? (
                         <div className="inline-flex flex-col items-center">
-                          <span className="inline-flex items-center gap-1 bg-gradient-to-r from-amber-500/15 to-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold shadow-xs">
+                          <span className="inline-flex items-center gap-1 bg-gradient-to-r from-amber-500/15 to-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-extrabold shadow-xs">
                             <Sparkles className="h-3 w-3 text-amber-500 fill-amber-400" />
                             Upselling
                           </span>
@@ -491,13 +491,13 @@ export default function RiwayatTransaksiPage() {
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center">
-                      <span className="bg-green-100 dark:bg-green-950/40 text-green-700 dark:text-green-300 font-bold text-xs px-2.5 py-1 rounded-full">
+                    <TableCell className="px-3 py-3 text-center whitespace-nowrap">
+                      <span className="bg-green-100 dark:bg-green-950/40 text-green-700 dark:text-green-300 font-bold text-[10px] px-2 py-0.5 rounded-full">
                         {t.status}
                       </span>
                     </TableCell>
-                    <TableCell className="px-6 py-4 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
+                    <TableCell className="px-3 py-3 text-center whitespace-nowrap">
+                      <div className="flex items-center justify-center gap-1">
                         <button
                           onClick={() => setSelectedTrx(t)}
                           className="p-1.5 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a303c] rounded-lg transition-colors"

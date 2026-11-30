@@ -363,16 +363,17 @@ ${erpContext}`;
   return (
       <>
         <BlinkStyle />
-                        <button 
+        <button 
           ref={btnRef}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           style={{ transform: `translate(${currentPos.current.x}px, ${currentPos.current.y}px)`, touchAction: 'none' }}
-          className={`fixed bottom-6 right-6 h-[56px] w-[56px] rounded-full shadow-[0_8px_30px_rgb(0,0,0,0.15)] transition-colors duration-300 z-50 bg-white dark:bg-[#15171e] hover:bg-gray-50 dark:hover:bg-[#1a1d26] p-0 flex items-center justify-center border border-gray-200 dark:border-gray-800 ${isDragging ? 'cursor-grabbing scale-105 transition-none' : 'cursor-grab'}`}
+          className={`fixed bottom-3 right-2 h-[40px] w-[40px] rounded-full shadow-[0_6px_20px_rgb(0,0,0,0.16)] transition-colors duration-300 z-40 bg-white dark:bg-[#15171e] hover:bg-gray-50 dark:hover:bg-[#1a1d26] p-0 flex items-center justify-center border border-gray-200 dark:border-gray-800 ${isDragging ? 'cursor-grabbing scale-105 transition-none' : 'cursor-grab'}`}
+          title="Tanya Konsultan ERP AI"
         >
-          <AiIcon className="w-[36px] h-[36px]" />
-          <div className="absolute top-0 right-0 w-[14px] h-[14px] bg-green-500 rounded-full shadow-sm z-10 border-2 border-white dark:border-[#15171e]"></div>
+          <AiIcon className="w-[26px] h-[26px]" />
+          <div className="absolute -top-0.5 -right-0.5 w-[11px] h-[11px] bg-green-500 rounded-full shadow-sm z-10 border-2 border-white dark:border-[#15171e]"></div>
         </button>
 
       <div 
