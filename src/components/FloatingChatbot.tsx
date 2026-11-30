@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { usePathname } from "next/navigation";
 import { MessageSquare, X, Send, Database, Loader2, Maximize2, Minimize2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -152,7 +153,8 @@ async function resolveGeminiModel(key: string, force: boolean): Promise<string> 
 }
 
 export function FloatingChatbot() {
-    const [isOpen, setIsOpen] = useState(false);
+  const pathname = usePathname();
+  const [isOpen, setIsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const currentPos = useRef({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -204,6 +206,10 @@ export function FloatingChatbot() {
   const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
   
   const { activeBranch } = useAuth();
+
+  if (pathname?.startsWith('/pos')) {
+    return null;
+  }
 
   useEffect(() => {
     if (isOpen) {

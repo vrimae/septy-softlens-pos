@@ -13,14 +13,19 @@ export type ReceiptData = {
   branchName?: string;
   cashier?: string;
   customer?: string;
+  customerLevel?: string;
   invoice: string;
   date: string;
-  items: { name: string; qty: number; price: number }[];
+  items: { name: string; qty: number; price: number; regularPrice?: number }[];
   subtotal: number;
+  memberDiscount?: number;
   discount: number;
   total: number;
+  paymentMethodLabel?: string;
   payments: { label: string; amount: number }[];
+  amountPaid?: number;
   change: number;
+  pointsEarned?: number;
 };
 
 export type PaperWidth = 58 | 80 | 104;
@@ -45,6 +50,7 @@ export function calculateReceiptHeightMm(d: ReceiptData): number {
   mm += 4.2; // Tanggal
   if (d.cashier) mm += 4.2;
   if (d.customer) mm += 4.2;
+  if (d.paymentMethodLabel) mm += 4.2;
   mm += 3; // Divider
 
   // 3. Daftar barang
@@ -56,17 +62,20 @@ export function calculateReceiptHeightMm(d: ReceiptData): number {
   }
   mm += 3; // Divider
 
-  // 4. Subtotal, diskon & total
+  // 4. Subtotal, diskon member, diskon manual & total
   mm += 4.2; // Subtotal
+  if ((d.memberDiscount || 0) > 0) mm += 4.2;
   if (d.discount > 0) mm += 4.2;
   mm += 6.0; // TOTAL
   mm += 3; // Divider
 
-  // 5. Pembayaran & kembali
+  // 5. Pembayaran, uang diterima, kembali & poin
   for (let i = 0; i < (d.payments?.length || 1); i++) {
     mm += 4.2;
   }
+  if ((d.amountPaid || 0) > 0) mm += 4.2;
   mm += 4.2; // Kembali
+  if ((d.pointsEarned || 0) > 0) mm += 4.2;
   mm += 3; // Divider
 
   // 6. Footer & catatan
@@ -230,17 +239,21 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
     ${row("No. Struk", esc(d.invoice))}
     ${row("Tanggal", esc(d.date))}
     ${d.cashier ? row("Kasir", esc(d.cashier)) : ""}
-    ${d.customer ? row("Pelanggan", esc(d.customer)) : ""}
+    ${row("Pelanggan", esc(d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum"))}
+    ${row("Metode Bayar", esc(d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join(" + ") || "Tunai"))}
   </div>
   <div class="divider"></div>
   ${items}
   <div class="divider"></div>
   ${row("Subtotal", rp(d.subtotal))}
-  ${d.discount > 0 ? row("Potongan Harga", `- ${rp(d.discount)}`) : ""}
+  ${(d.memberDiscount || 0) > 0 ? row(`Potongan Member${d.customerLevel ? ` (${esc(d.customerLevel)})` : ""}`, `- ${rp(d.memberDiscount || 0)}`) : ""}
+  ${d.discount > 0 ? row("Diskon Manual", `- ${rp(d.discount)}`) : ""}
   <div class="total">${row("TOTAL", rp(d.total), true)}</div>
   <div class="divider"></div>
   ${(d.payments || []).map((p) => row(esc(p.label), rp(p.amount))).join("")}
-  ${row("KEMBALI", rp(d.change), true)}
+  ${row("Uang Diterima", rp(d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0)))}
+  ${row("Kembalian", rp(d.change), true)}
+  ${(d.pointsEarned || 0) > 0 ? row("Poin Didapat", `+${d.pointsEarned} Poin`, true) : ""}
   <div class="divider"></div>
   <div class="center muted">${esc(d.footer || "Terima kasih telah berbelanja di Septy Softlens!")}</div>
   <div class="center muted" style="margin-top:2px">Barang yang sudah dibeli tidak dapat ditukar/dikembalikan.</div>
@@ -536,7 +549,9 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
   buf += row("No. Struk", d.invoice);
   buf += row("Tanggal", d.date);
   if (d.cashier) buf += row("Kasir", d.cashier);
-  if (d.customer) buf += row("Pelanggan", d.customer);
+  const custDisplay = d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum";
+  buf += row("Pelanggan", custDisplay);
+  buf += row("Metode", d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join("+") || "Tunai");
   buf += divider;
 
   // 4. Daftar Barang
@@ -548,6 +563,7 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
 
   // 5. Total & Pembayaran
   buf += row("Subtotal", rp(d.subtotal));
+  if ((d.memberDiscount || 0) > 0) buf += row("Pot. Member", "- " + rp(d.memberDiscount || 0));
   if (d.discount > 0) buf += row("Diskon", "- " + rp(d.discount));
 
   buf += ESC + "E\x01"; // Bold On
@@ -558,9 +574,14 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
   for (const p of d.payments || []) {
     buf += row(p.label, rp(p.amount));
   }
+  const paidAmt = d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0);
+  buf += row("Diterima", rp(paidAmt));
   buf += ESC + "E\x01"; // Bold On
   buf += row("KEMBALI", rp(d.change));
   buf += ESC + "E\x00"; // Bold Off
+  if ((d.pointsEarned || 0) > 0) {
+    buf += row("Poin Didapat", "+" + d.pointsEarned + " Poin");
+  }
   buf += divider;
 
   // 6. Footer Struk

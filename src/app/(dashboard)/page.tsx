@@ -182,20 +182,29 @@ export default function DashboardPage() {
 
       {/* Line Chart Placeholder */}
       <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl p-6 shadow-sm">
-        <h3 className="text-lg font-bold text-gray-800 dark:text-gray-200 mb-6">Grafik Laba Kotor Harian (Bulan Ini)</h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+          <h3 className="text-lg font-bold text-gray-800 dark:text-gray-200">Grafik Laba Kotor Harian (Bulan Ini)</h3>
+          <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1 rounded-full">
+            Total Grafik: Rp {stats.chart.reduce((acc: number, c: any) => acc + Math.max(0, Number(c.profit || 0)), 0).toLocaleString('id-ID')}
+          </span>
+        </div>
         <div className="h-72 w-full mt-4">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart 
-              data={Array.from({ length: 31 }, (_, i) => {
-                const dayStr = String(i + 1);
-                const found = stats.chart.find((c: any) => String(c.date) === dayStr);
-                return { date: dayStr, profit: found ? found.profit : 0 };
-              })} 
+              data={(() => {
+                const now = new Date();
+                const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                return Array.from({ length: daysInMonth }, (_, i) => {
+                  const dayNum = i + 1;
+                  const found = stats.chart.find((c: any) => Number(c.date) === dayNum);
+                  return { date: String(dayNum), profit: found ? Math.max(0, Number(found.profit || 0)) : 0 };
+                });
+              })()} 
               margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
             >
               <defs>
                 <linearGradient id="colorProfit" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#22c55e" stopOpacity={0.1}/>
+                  <stop offset="5%" stopColor="#22c55e" stopOpacity={0.14}/>
                   <stop offset="95%" stopColor="#22c55e" stopOpacity={0}/>
                 </linearGradient>
               </defs>
@@ -209,21 +218,21 @@ export default function DashboardPage() {
                 interval={1}
               />
               <YAxis 
-                tickFormatter={(val) => val === 0 ? "0" : (val > 1000 ? (val/1000) + 'K' : val)}
+                tickFormatter={(val) => val === 0 ? "0" : (val >= 1000 ? Math.round(val/1000) + 'K' : val)}
                 tick={{ fontSize: 11, fill: '#6b7280' }} 
                 axisLine={{ stroke: '#9ca3af' }} 
                 tickLine={{ stroke: '#9ca3af' }}
-                width={40}
-                domain={[0, 'auto']}
+                width={45}
+                domain={[0, 'dataMax']}
                 allowDecimals={false}
               />
               <Tooltip 
                 content={({ active, payload, label }) => {
                   if (active && payload && payload.length) {
                     return (
-                      <div className="bg-white border border-gray-200 p-3 shadow-md">
-                        <p className="text-gray-800 text-sm mb-1">Tanggal {label}</p>
-                        <p className="text-emerald-500 font-semibold text-sm">Laba : Rp {Number(payload[0].value).toLocaleString('id-ID')}</p>
+                      <div className="bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-700 p-3 shadow-md rounded-lg">
+                        <p className="text-gray-800 dark:text-gray-200 text-sm mb-1 font-semibold">Tanggal {label}</p>
+                        <p className="text-emerald-600 dark:text-emerald-400 font-bold text-sm">Laba : Rp {Number(payload[0].value).toLocaleString('id-ID')}</p>
                       </div>
                     );
                   }
@@ -231,7 +240,7 @@ export default function DashboardPage() {
                 }}
                 cursor={{ stroke: '#f3f4f6', strokeWidth: 32, fill: '#f3f4f6' }}
               />
-              <Area type="monotone" dataKey="profit" stroke="#22c55e" strokeWidth={2} fillOpacity={1} fill="url(#colorProfit)" />
+              <Area type="monotone" dataKey="profit" baseValue={0} stroke="#22c55e" strokeWidth={2.2} fillOpacity={1} fill="url(#colorProfit)" />
             </AreaChart>
           </ResponsiveContainer>
         </div>

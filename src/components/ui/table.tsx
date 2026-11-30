@@ -72,7 +72,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
         ref={containerRef}
         onScroll={onBottomScroll}
         data-slot="table-container"
-        className="relative w-full max-h-[70vh] overflow-x-scroll overflow-y-auto pb-1"
+        className="relative w-full max-h-[70vh] overflow-x-auto overflow-y-auto pb-1"
       >
         <table
           ref={tableRef}

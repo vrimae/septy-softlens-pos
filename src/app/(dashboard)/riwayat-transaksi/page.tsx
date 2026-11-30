@@ -32,13 +32,14 @@ type SaleTransaction = {
     role?: string;
     email?: string;
   } | null;
-  customers?: { name: string } | null;
+  customers?: { name: string; customer_level?: string | null } | null;
+  customer_id?: string | null;
   sale_items?: {
     id: string;
     qty: number;
     price_at_sale: number;
     subtotal: number;
-    products?: { name: string; product_code: string } | null;
+    products?: { name: string; product_code: string; price_regular?: number | null } | null;
   }[];
   sale_payments?: {
     payment_method: string;
@@ -56,13 +57,13 @@ export default function RiwayatTransaksiPage() {
   const [filterDate, setFilterDate] = useState<string>("");
   const [filterUpselling, setFilterUpselling] = useState<string>("ALL");
 
-  // Helper cek apakah transaksi merupakan hasil upselling yang diaktifkan kasir
-  const isUpsellingTrx = (t: SaleTransaction) => {
-    return Boolean(t.notes?.includes("[UPSELLING]"));
-  };
-
+  // Helper cek upselling konsisten dengan Dashboard Utama: [UPSELLING] atau total qty item > 1
   const getUpsellingItemCount = (t: SaleTransaction) => {
     return t.sale_items?.reduce((sum, it) => sum + (Number(it.qty) || 1), 0) || t.sale_items?.length || 0;
+  };
+
+  const isUpsellingTrx = (t: SaleTransaction) => {
+    return Boolean(t.notes?.includes("[UPSELLING]")) || getUpsellingItemCount(t) > 1;
   };
 
   const [selectedTrx, setSelectedTrx] = useState<SaleTransaction | null>(null);
@@ -102,7 +103,7 @@ export default function RiwayatTransaksiPage() {
   const fetchTransactions = async () => {
     const { data, error } = await supabase
       .from("sales")
-      .select("*, customers(name), sale_items(*, products(name, product_code)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
+      .select("*, customers(name, customer_level), sale_items(*, products(name, product_code, price_regular)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
       .order("created_at", { ascending: false });
 
     if (error) throw error;
@@ -141,9 +142,36 @@ export default function RiwayatTransaksiPage() {
     }
   };
 
+  const getReceiptBreakdown = (trx: SaleTransaction) => {
+    const items = trx.sale_items || [];
+    const subtotalRegular = items.reduce((acc, it) => {
+      const regUnit = Number(it.products?.price_regular || it.price_at_sale || 0);
+      return acc + regUnit * Number(it.qty || 1);
+    }, 0);
+    const subtotalEffective = items.reduce((acc, it) => acc + Number(it.price_at_sale || 0) * Number(it.qty || 1), 0);
+    const memberDiscount = Math.max(0, subtotalRegular - subtotalEffective);
+    const manualDiscount = Number(trx.discount_amount || 0);
+    const total = Number(trx.total_amount || 0);
+    const totalPaidRaw = (trx.sale_payments || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0);
+    const amountPaid = totalPaidRaw > 0 ? totalPaidRaw : total;
+    const change = Math.max(0, amountPaid - total);
+    const hasCustomer = Boolean(trx.customer_id || trx.customers?.name);
+    const pointsEarned = hasCustomer ? Math.floor(total / 10000) : 0;
+    const customerLevel = (trx.customers?.customer_level || "").toUpperCase() || undefined;
+    return {
+      subtotalRegular: subtotalRegular > 0 ? subtotalRegular : total + manualDiscount,
+      memberDiscount,
+      manualDiscount,
+      total,
+      amountPaid,
+      change,
+      pointsEarned,
+      customerLevel,
+    };
+  };
+
   const toReceiptData = (trx: SaleTransaction): ReceiptData => {
-    const totalPaid = (trx.sale_payments || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0);
-    const calculatedChange = Math.max(0, totalPaid - Number(trx.total_amount || 0));
+    const b = getReceiptBreakdown(trx);
 
     return {
       storeName: storeInfo.store_name || "Septy Softlens",
@@ -153,24 +181,30 @@ export default function RiwayatTransaksiPage() {
       branchName: "Pusat",
       cashier: trx.cashier?.full_name || "Kasir",
       customer: trx.customers?.name || "Umum",
+      customerLevel: b.customerLevel,
       invoice: trx.receipt_number,
       date: new Date(trx.created_at).toLocaleString("id-ID"),
       items: (trx.sale_items || []).map((it) => ({
         name: it.products?.name || "Produk",
         qty: it.qty,
         price: it.price_at_sale,
+        regularPrice: Number(it.products?.price_regular || it.price_at_sale || 0),
       })),
-      subtotal: Number(trx.total_amount || 0) + Number(trx.discount_amount || 0),
-      discount: Number(trx.discount_amount || 0),
-      total: Number(trx.total_amount || 0),
+      subtotal: b.subtotalRegular,
+      memberDiscount: b.memberDiscount,
+      discount: b.manualDiscount,
+      total: b.total,
+      paymentMethodLabel: trx.payment_method || "TUNAI",
       payments:
         trx.sale_payments && trx.sale_payments.length > 0
           ? trx.sale_payments.map((p: any) => ({
               label: p.payment_method || "PEMBAYARAN",
               amount: Number(p.amount || 0),
             }))
-          : [{ label: trx.payment_method || "TUNAI", amount: totalPaid || trx.total_amount }],
-      change: calculatedChange,
+          : [{ label: trx.payment_method || "TUNAI", amount: b.amountPaid }],
+      amountPaid: b.amountPaid,
+      change: b.change,
+      pointsEarned: b.pointsEarned,
     };
   };
 
@@ -502,15 +536,17 @@ export default function RiwayatTransaksiPage() {
 
       {/* Modal Detail & Cetak Struk */}
       <Dialog open={!!selectedTrx} onOpenChange={(open) => !open && setSelectedTrx(null)}>
-        <DialogContent className="w-[95vw] sm:max-w-[460px] max-h-[92vh] overflow-y-auto overflow-x-hidden">
+        <DialogContent className="w-[95vw] sm:max-w-[440px] max-h-[92vh] overflow-y-auto overflow-x-hidden">
           <DialogHeader>
             <DialogTitle className="text-center">Detail Struk Transaksi</DialogTitle>
           </DialogHeader>
-          {selectedTrx && (
+          {selectedTrx && (() => {
+            const rb = getReceiptBreakdown(selectedTrx);
+            return (
             <div className="space-y-4 pt-2 text-sm">
               <div className="border-b pb-3 text-center">
                 <h3 className="font-semibold text-base">{storeInfo.store_name || "Septy Softlens"}</h3>
-                <p className="text-xs text-gray-400">{storeInfo.address || "Jl. Contoh Alamat No 123"}</p>
+                <p className="text-xs text-gray-400">{storeInfo.address || "Jl. Raya Darmo Permai, Surabaya"}</p>
                 <p className="text-xs font-mono font-bold mt-1 text-gray-700 dark:text-gray-300 flex items-center justify-center gap-1.5">
                   {selectedTrx.receipt_number}
                   <button
@@ -539,23 +575,32 @@ export default function RiwayatTransaksiPage() {
                 </div>
               )}
 
-              <div className="space-y-2 border-b pb-3">
+              <div className="space-y-1.5 border-b pb-3">
                 <div className="flex justify-between text-xs font-bold text-gray-600 dark:text-gray-400">
                   <span>Petugas / Kasir:</span>
                   <span>{selectedTrx.cashier?.full_name || "Kasir"} ({selectedTrx.cashier?.role || "KASIR"})</span>
                 </div>
                 <div className="flex justify-between text-xs font-bold text-gray-600 dark:text-gray-400">
-                  <span>Pelanggan:</span>
-                  <span>{selectedTrx.customers?.name || "Umum"}</span>
+                  <span>Pelanggan / Member:</span>
+                  <span>
+                    {selectedTrx.customers?.name || "Umum / Reguler"}
+                    {rb.customerLevel && rb.customerLevel !== "REGULER" ? ` (${rb.customerLevel})` : ""}
+                  </span>
                 </div>
                 <div className="flex justify-between text-xs font-bold text-gray-600 dark:text-gray-400">
-                  <span>Metode:</span>
+                  <span>Metode Bayar:</span>
                   <span>{selectedTrx.payment_method}</span>
                 </div>
+                {rb.pointsEarned > 0 && (
+                  <div className="flex justify-between text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <span>Poin Didapat:</span>
+                    <span>+{rb.pointsEarned} Poin</span>
+                  </div>
+                )}
               </div>
 
               {/* Items */}
-              <div className="space-y-2 border-b pb-3 max-h-48 overflow-y-auto">
+              <div className="space-y-2 border-b pb-3 max-h-44 overflow-y-auto">
                 {selectedTrx.sale_items?.map((item, idx) => (
                   <div key={idx} className="flex justify-between text-xs">
                     <div>
@@ -567,15 +612,35 @@ export default function RiwayatTransaksiPage() {
                 ))}
               </div>
 
-              {Number(selectedTrx.discount_amount || 0) > 0 && (
-                <div className="flex justify-between text-xs font-semibold text-rose-600 dark:text-rose-400">
-                  <span>Potongan Harga:</span>
-                  <span>- Rp {Number(selectedTrx.discount_amount).toLocaleString("id-ID")}</span>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between font-medium text-gray-600 dark:text-gray-400">
+                  <span>Subtotal:</span>
+                  <span>Rp {rb.subtotalRegular.toLocaleString("id-ID")}</span>
                 </div>
-              )}
-              <div className="flex justify-between font-semibold text-base pt-1">
-                <span>Total Akhir:</span>
-                <span className="text-slate-900 dark:text-slate-100">Rp {selectedTrx.total_amount?.toLocaleString("id-ID")}</span>
+                {rb.memberDiscount > 0 && (
+                  <div className="flex justify-between font-semibold text-emerald-600 dark:text-emerald-400">
+                    <span>Potongan Member ({rb.customerLevel || "Member"}):</span>
+                    <span>- Rp {rb.memberDiscount.toLocaleString("id-ID")}</span>
+                  </div>
+                )}
+                {rb.manualDiscount > 0 && (
+                  <div className="flex justify-between font-semibold text-rose-600 dark:text-rose-400">
+                    <span>Diskon / Potongan Harga:</span>
+                    <span>- Rp {rb.manualDiscount.toLocaleString("id-ID")}</span>
+                  </div>
+                )}
+                <div className="flex justify-between font-bold text-base pt-1.5 border-t border-gray-100 dark:border-gray-800">
+                  <span>Total Akhir:</span>
+                  <span className="text-slate-900 dark:text-slate-100">Rp {rb.total.toLocaleString("id-ID")}</span>
+                </div>
+                <div className="flex justify-between font-semibold text-gray-700 dark:text-gray-300 pt-1">
+                  <span>Uang Diterima ({selectedTrx.payment_method}):</span>
+                  <span>Rp {rb.amountPaid.toLocaleString("id-ID")}</span>
+                </div>
+                <div className="flex justify-between font-bold text-emerald-600 dark:text-emerald-400">
+                  <span>Kembalian:</span>
+                  <span>Rp {rb.change.toLocaleString("id-ID")}</span>
+                </div>
               </div>
 
               <div className="flex items-center justify-between text-xs font-semibold pt-2 border-t">
@@ -607,7 +672,7 @@ export default function RiwayatTransaksiPage() {
               </div>
 
               <div className="pt-2 flex flex-col gap-2 w-full">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
+                <div className="flex flex-wrap gap-2 w-full">
                   <Button
                     disabled={isBluetoothPrinting}
                     variant="outline"
@@ -615,9 +680,9 @@ export default function RiwayatTransaksiPage() {
                       if (isBluetoothPrinting || !selectedTrx) return;
                       handlePrintBluetooth(selectedTrx);
                     }}
-                    className="border-blue-500 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 font-bold text-xs"
+                    className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-blue-500 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 font-bold text-[11px] px-2.5 h-9"
                   >
-                    <Printer className="h-4 w-4 mr-1.5 text-blue-600" /> {isBluetoothPrinting ? "Menghubungkan..." : "1. Cetak Bluetooth"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-blue-600" /> {isBluetoothPrinting ? "Menghubungkan..." : "1. Bluetooth"}
                   </Button>
                   <Button
                     disabled={isSerialPrinting}
@@ -626,14 +691,9 @@ export default function RiwayatTransaksiPage() {
                       if (isSerialPrinting || !selectedTrx) return;
                       handlePrintSerial(selectedTrx);
                     }}
-                    className="border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-xs"
+                    className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-[11px] px-2.5 h-9"
                   >
-                    <Printer className="h-4 w-4 mr-1.5 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. Cetak USB Langsung"}
-                  </Button>
-                </div>
-                <div className="flex gap-2 w-full">
-                  <Button variant="outline" className="w-24 text-xs font-semibold" onClick={() => setSelectedTrx(null)}>
-                    Tutup
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB Direct"}
                   </Button>
                   <Button
                     disabled={isPrinting}
@@ -643,14 +703,18 @@ export default function RiwayatTransaksiPage() {
                       printReceipt(toReceiptData(selectedTrx), paper);
                       setTimeout(() => setIsPrinting(false), 2000);
                     }}
-                    className="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs"
+                    className="flex-1 min-w-[128px] shrink-0 whitespace-nowrap bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] px-2.5 h-9"
                   >
-                    <Printer className="h-4 w-4 mr-1.5" /> {isPrinting ? "Membuka..." : "3. Cetak Dialog Chrome (USB)"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0" /> {isPrinting ? "Membuka..." : "3. Dialog Chrome"}
                   </Button>
                 </div>
+                <Button variant="outline" className="w-full shrink-0 whitespace-nowrap text-xs font-semibold h-9" onClick={() => setSelectedTrx(null)}>
+                  Tutup
+                </Button>
               </div>
             </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

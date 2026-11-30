@@ -14,10 +14,11 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import useSWR from "swr";
+import useSWR, { mutate as globalMutate } from "swr";
 import { QRCodeSVG } from "qrcode.react";
 import { buildDynamicQris } from "@/lib/qris";
 import { buildReceiptHtml, printReceipt, printReceiptViaBluetooth, printReceiptViaWebSerial, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
 
 type Product = {
   id: string;
@@ -45,28 +46,7 @@ type Customer = {
 };
 
 // Helper: Menghitung harga efektif berdasarkan level member pelanggan (REGULER, GOLD, VIP)
-const getEffectivePrice = (
-  product: { price_regular: number | string; price_gold?: number | string | null; price_vip?: number | string | null },
-  customerLevel?: string | null
-): { price: number; isMemberPrice: boolean; level: string; regularPrice: number } => {
-  const regPrice = Number(product.price_regular || 0);
-  const goldPrice = Number(product.price_gold || 0);
-  const vipPrice = Number(product.price_vip || 0);
-  const level = String(customerLevel || "REGULER").toUpperCase().trim();
-
-  if (level === "VIP" && vipPrice > 0) {
-    return { price: vipPrice, isMemberPrice: vipPrice !== regPrice, level: "VIP", regularPrice: regPrice };
-  }
-  if (level === "GOLD" && goldPrice > 0) {
-    return { price: goldPrice, isMemberPrice: goldPrice !== regPrice, level: "GOLD", regularPrice: regPrice };
-  }
-  if (level !== "REGULER" && level !== "" && level !== "UMUM") {
-    if (goldPrice > 0) return { price: goldPrice, isMemberPrice: goldPrice !== regPrice, level: "GOLD", regularPrice: regPrice };
-    if (vipPrice > 0) return { price: vipPrice, isMemberPrice: vipPrice !== regPrice, level: "VIP", regularPrice: regPrice };
-  }
-
-  return { price: regPrice, isMemberPrice: false, level: "REGULER", regularPrice: regPrice };
-};
+const getEffectivePrice = getEffectiveUnitPrice;
 
 export default function PosPage() {
   const { activeProfile, activeBranch, role } = useAuth();
@@ -108,6 +88,9 @@ export default function PosPage() {
   const [newCustLevel, setNewCustLevel] = useState<string>("REGULER");
   
   // Payment states
+  const [paymentMode, setPaymentMode] = useState<"TUNAI" | "QRIS" | "TRANSFER" | "SPLIT">("TUNAI");
+  const [isQrisModalOpen, setIsQrisModalOpen] = useState<boolean>(false);
+  const [qrisPayStatus, setQrisPayStatus] = useState<"waiting" | "success">("waiting");
   const [payTunai, setPayTunai] = useState<number>(0);
   const [payTransfer, setPayTransfer] = useState<number>(0);
   const [payQris, setPayQris] = useState<number>(0);
@@ -685,27 +668,65 @@ export default function PosPage() {
     }
   };
 
-  // Perhitungan Subtotal berbasis Harga Efektif (Harga Member vs Harga Reguler)
-  const subtotal = cart.reduce((acc, item) => {
-    const eff = getEffectivePrice(item, currentCustomer?.customer_level);
-    return acc + (eff.price * item.qty);
-  }, 0);
-  const subtotalRegular = cart.reduce((acc, item) => acc + (Number(item.price_regular || 0) * item.qty), 0);
-  const totalMemberSavings = Math.max(0, subtotalRegular - subtotal);
-  const totalAkhir = Math.max(0, subtotal - discount);
+  // Perhitungan ringkasan keranjang konsisten (Subtotal Reguler - Potongan Member - Diskon Manual = Total Akhir)
+  const cartSummary = calculateCartSummary(cart, currentCustomer?.customer_level, discount, {
+    hasCustomerSelected: Boolean(selectedCustomerId),
+    manualUpsellingFlag: isUpselling,
+  });
+  const subtotalRegular = cartSummary.subtotalRegular;
+  const subtotal = cartSummary.subtotalEffective;
+  const totalMemberSavings = cartSummary.memberSavings;
+  const effectiveManualDiscount = cartSummary.manualDiscount;
+  const totalAkhir = cartSummary.totalAkhir;
   const totalBayar = payTunai + payTransfer + payQris;
-  const dynamicQris = qrisRaw && payQris > 0 ? buildDynamicQris(qrisRaw, payQris) : null;
+  const dynamicQris = qrisRaw && (payQris > 0 || (paymentMode === "QRIS" && totalAkhir > 0))
+    ? buildDynamicQris(qrisRaw, payQris > 0 ? payQris : totalAkhir)
+    : null;
 
-  const handleCheckout = async () => {
+  // Sinkronkan nominal otomatis ketika metode QRIS / Transfer dipilih atau totalAkhir berubah
+  useEffect(() => {
+    if (paymentMode === "QRIS") {
+      setPayQris(totalAkhir);
+      setPayTunai(0);
+      setPayTransfer(0);
+    } else if (paymentMode === "TRANSFER") {
+      setPayTransfer(totalAkhir);
+      setPayTunai(0);
+      setPayQris(0);
+    }
+  }, [paymentMode, totalAkhir]);
+
+  const selectPaymentMode = (mode: "TUNAI" | "QRIS" | "TRANSFER" | "SPLIT") => {
+    setPaymentMode(mode);
+    if (mode === "TUNAI") {
+      setPayTransfer(0);
+      setPayQris(0);
+    } else if (mode === "QRIS") {
+      setPayTunai(0);
+      setPayTransfer(0);
+      setPayQris(totalAkhir);
+    } else if (mode === "TRANSFER") {
+      setPayTunai(0);
+      setPayQris(0);
+      setPayTransfer(totalAkhir);
+    }
+  };
+
+  const handleCheckout = async (overridePayments?: { payment_method: 'TUNAI' | 'TRANSFER' | 'QRIS'; amount: number }[]) => {
     if (cart.length === 0) return alert("Keranjang kosong!");
-    if (totalBayar < totalAkhir) return alert("Pembayaran kurang!");
+    const usedPaid = overridePayments
+      ? overridePayments.reduce((acc, p) => acc + p.amount, 0)
+      : totalBayar;
+    if (usedPaid < totalAkhir) return alert("Pembayaran kurang!");
     
     setIsProcessing(true);
     try {
-      const payments = [];
-      if (payTunai > 0) payments.push({ payment_method: 'TUNAI' as const, amount: payTunai });
-      if (payTransfer > 0) payments.push({ payment_method: 'TRANSFER' as const, amount: payTransfer });
-      if (payQris > 0) payments.push({ payment_method: 'QRIS' as const, amount: payQris });
+      const payments = overridePayments || [];
+      if (!overridePayments) {
+        if (payTunai > 0) payments.push({ payment_method: 'TUNAI' as const, amount: payTunai });
+        if (payTransfer > 0) payments.push({ payment_method: 'TRANSFER' as const, amount: payTransfer });
+        if (payQris > 0) payments.push({ payment_method: 'QRIS' as const, amount: payQris });
+      }
 
       // One key per cart: retrying after a timeout returns the same invoice instead of a duplicate sale.
       if (!checkoutKeyRef.current) {
@@ -718,11 +739,11 @@ export default function PosPage() {
         customer_id: selectedCustomerId || null,
         cashier_id: activeProfile?.id || null,
         sales_channel: salesChannel,
-        discount_amount: discount,
+        discount_amount: effectiveManualDiscount,
         notes: upsellingNote || undefined,
         idempotency_key: checkoutKeyRef.current,
         items: cart.map(item => {
-          const eff = getEffectivePrice(item, currentCustomer?.customer_level);
+          const eff = getEffectiveUnitPrice(item, currentCustomer?.customer_level);
           return {
             variant_id: item.id,
             qty: item.qty,
@@ -732,7 +753,7 @@ export default function PosPage() {
         payments,
       };
 
-      const result = await salesService.createSale(payload);
+      const result = await salesService.createSale(payload) as any;
       checkoutKeyRef.current = null;
 
       if (isUpselling && result.sale_id) {
@@ -743,17 +764,18 @@ export default function PosPage() {
         }
       }
 
-      // Siapkan data struk & tampilkan dialog cetak
+      // Siapkan data struk lengkap & tampilkan dialog cetak
       const custName = customers.find((c: any) => c.id === selectedCustomerId)?.name || "Umum";
-      const payLabels = [
-        { label: "Tunai", amount: payTunai },
-        { label: "Transfer", amount: payTransfer },
-        { label: "QRIS", amount: payQris },
-      ].filter((x) => x.amount > 0);
+      const custLevel = (currentCustomer?.customer_level || "REGULER").toUpperCase();
+      const payLabels = payments.map((p) => ({
+        label: p.payment_method === 'TUNAI' ? 'Tunai' : p.payment_method === 'TRANSFER' ? 'Transfer' : 'QRIS',
+        amount: p.amount,
+      }));
 
       const realTotal = Number(result.total_amount ?? totalAkhir);
-      const calculatedChange = Math.max(0, totalBayar - realTotal);
+      const calculatedChange = Math.max(0, usedPaid - realTotal);
       const finalChange = calculatedChange > 0 ? calculatedChange : Number(result.change_amount || 0);
+      const pointsEarned = Number(result.points_earned ?? cartSummary.pointsEarned);
 
       const newReceipt: ReceiptData = {
         storeName: storeInfo.store_name || "Septy Softlens",
@@ -762,22 +784,28 @@ export default function PosPage() {
         footer: storeInfo.receipt_footer || "",
         branchName: activeBranch?.name || "Pusat",
         cashier: activeProfile?.full_name || "Kasir",
-        customer: custName || "",
+        customer: custName || "Umum",
+        customerLevel: custLevel,
         invoice: String(result.invoice_number),
         date: new Date().toLocaleString("id-ID"),
         items: cart.map((i) => {
-          const eff = getEffectivePrice(i, currentCustomer?.customer_level);
+          const eff = getEffectiveUnitPrice(i, currentCustomer?.customer_level);
           return {
             name: i.name,
             qty: i.qty,
-            price: eff.price
+            price: eff.price,
+            regularPrice: eff.regularPrice,
           };
         }),
-        subtotal,
-        discount,
+        subtotal: subtotalRegular,
+        memberDiscount: totalMemberSavings,
+        discount: effectiveManualDiscount,
         total: realTotal,
+        paymentMethodLabel: payLabels.map((p) => p.label).join(" + "),
         payments: payLabels,
+        amountPaid: usedPaid,
         change: finalChange,
+        pointsEarned,
       };
 
       setReceipt(newReceipt);
@@ -794,9 +822,13 @@ export default function PosPage() {
       setPayTunai(0);
       setPayTransfer(0);
       setPayQris(0);
+      setPaymentMode("TUNAI");
       setSelectedCustomerId("");
       setIsUpselling(false);
-      fetchProducts();
+      setIsQrisModalOpen(false);
+      await fetchProducts();
+      await globalMutate('products_list');
+      await globalMutate('sales_history');
 
     } catch (err: any) {
       console.error(err);
@@ -1013,202 +1045,72 @@ export default function PosPage() {
         </div>
       </div>
 
-      {/* Right Area (Cart) */}
-      <div className="w-full md:w-[320px] lg:w-[360px] xl:w-[390px] shrink-0">
-        <div className="bg-[#f8fafc] dark:bg-[#0f1115] rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm overflow-y-auto flex flex-col max-h-[calc(100vh-2rem)] md:h-[calc(100vh-6rem)] sticky top-4 md:top-6">
+      {/* Right Area (Cart): Flex column fit viewport, item & opsi scrollable, total + bayar sticky di bawah */}
+      <div className="w-full md:w-[340px] lg:w-[375px] xl:w-[400px] shrink-0">
+        <div className="bg-[#f8fafc] dark:bg-[#0f1115] rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-3.5rem)] md:h-[calc(100vh-3.5rem)] sticky top-2">
           {/* Cart Header */}
-          <div className="shrink-0 px-5 py-3.5 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-[#13151a] flex justify-between items-center">
+          <div className="shrink-0 px-4 py-3 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-[#13151a] flex justify-between items-center">
             <div className="flex items-center gap-2">
-              <ShoppingCart className="h-5 w-5 text-gray-700 dark:text-gray-300" />
-              <h2 className="font-bold text-gray-900 dark:text-gray-100 text-base">Keranjang Belanja</h2>
+              <ShoppingCart className="h-4 w-4 text-gray-700 dark:text-gray-300" />
+              <h2 className="font-bold text-gray-900 dark:text-gray-100 text-sm sm:text-base">Keranjang Belanja</h2>
             </div>
-            <div className="bg-slate-900 text-white text-xs font-bold px-3 py-1 rounded-full whitespace-nowrap">
+            <div className="bg-slate-900 text-white text-xs font-bold px-2.5 py-0.5 rounded-full whitespace-nowrap">
               {cart.reduce((a, b) => a + b.qty, 0)} item
             </div>
           </div>
 
-          {/* Cart Items Area (scrollable, always keeps a readable minimum height) */}
-          <div className="flex-1 min-h-[150px] overflow-y-auto px-4 py-3 bg-white dark:bg-[#13151a] divide-y divide-gray-100 dark:divide-gray-800/60">
-            {cart.length === 0 ? (
-              <div className="flex items-center justify-center h-full min-h-[120px]">
-                <p className="text-gray-400 font-medium text-sm">Belum ada barang di keranjang</p>
-              </div>
-            ) : (
-              cart.map(item => (
-                <div key={item.id} className="flex items-center gap-3 py-2.5">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 leading-snug line-clamp-2 break-words">{item.name}</p>
-                    {(() => {
-                      const priceInfo = getEffectivePrice(item, currentCustomer?.customer_level);
-                      if (priceInfo.isMemberPrice) {
+          {/* Scrollable Middle Container: Items + Member + Diskon Manual + Upselling */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 py-2.5 bg-white dark:bg-[#13151a] space-y-3">
+            {/* Cart Items List */}
+            <div className="divide-y divide-gray-100 dark:divide-gray-800/60">
+              {cart.length === 0 ? (
+                <div className="flex items-center justify-center py-6">
+                  <p className="text-gray-400 font-medium text-xs sm:text-sm">Belum ada barang di keranjang</p>
+                </div>
+              ) : (
+                cart.map(item => (
+                  <div key={item.id} className="flex items-center gap-2.5 py-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-gray-100 leading-snug line-clamp-1 break-words">{item.name}</p>
+                      {(() => {
+                        const priceInfo = getEffectiveUnitPrice(item, currentCustomer?.customer_level);
+                        if (priceInfo.isMemberPrice) {
+                          return (
+                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                              <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                                Rp {priceInfo.price.toLocaleString("id-ID")}
+                              </span>
+                              <span className="text-[11px] text-gray-400 line-through">
+                                Rp {priceInfo.regularPrice.toLocaleString("id-ID")}
+                              </span>
+                              <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded uppercase tracking-wider ${
+                                priceInfo.level === 'VIP' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300' :
+                                'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                              }`}>
+                                {priceInfo.level}
+                              </span>
+                            </div>
+                          );
+                        }
                         return (
-                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                              Rp {priceInfo.price.toLocaleString("id-ID")}
-                            </span>
-                            <span className="text-[11px] text-gray-400 line-through">
-                              Rp {priceInfo.regularPrice.toLocaleString("id-ID")}
-                            </span>
-                            <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded uppercase tracking-wider ${
-                              priceInfo.level === 'VIP' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300' :
-                              'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                            }`}>
-                              {priceInfo.level}
-                            </span>
-                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 font-medium mt-0.5">
+                            Rp {priceInfo.price.toLocaleString("id-ID")}
+                          </p>
                         );
-                      }
-                      return (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 font-medium mt-0.5">
-                          Rp {priceInfo.price.toLocaleString("id-ID")}
-                        </p>
-                      );
-                    })()}
-                  </div>
-                  <div className="shrink-0 flex items-center gap-1 bg-gray-50 dark:bg-[#1e2329] rounded-lg p-1 border border-gray-100 dark:border-gray-800/50">
-                    <button onClick={() => updateQty(item.id, item.qty - 1)} className="w-6 h-6 flex items-center justify-center bg-white dark:bg-[#13151a] rounded shadow-sm text-gray-600 dark:text-gray-400 font-bold">-</button>
-                    <span className="w-7 text-center text-xs font-bold">{item.qty}</span>
-                    <button onClick={() => updateQty(item.id, item.qty + 1)} className="w-6 h-6 flex items-center justify-center bg-white dark:bg-[#13151a] rounded shadow-sm text-gray-600 dark:text-gray-400 font-bold">+</button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Cart Summary & Actions (compact, never shrinks) */}
-          <div className="shrink-0 bg-[#f8fafc] dark:bg-[#0f1115] border-t border-gray-200 dark:border-gray-800 px-5 py-4 space-y-3">
-            <div className="space-y-2.5">
-              <div className="flex justify-between items-center text-sm font-medium text-gray-600 dark:text-gray-400">
-                <span>Subtotal</span>
-                <span className="font-semibold text-gray-900 dark:text-gray-100">Rp {subtotal.toLocaleString("id-ID")}</span>
-              </div>
-              {totalMemberSavings > 0 && (
-                <div className="flex justify-between items-center text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
-                  <span className="flex items-center gap-1">
-                    <Sparkles className="h-3 w-3" /> Potongan Member ({currentCustomer?.customer_level}):
-                  </span>
-                  <span>- Rp {totalMemberSavings.toLocaleString("id-ID")}</span>
-                </div>
-              )}
-
-              {/* Kolom Potongan Harga yang bisa diinput langsung oleh kasir */}
-              <div className="p-2.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl space-y-2 shadow-2xs">
-                <div className="flex justify-between items-center">
-                  <label htmlFor="discount-input" className="text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                    <span>Potongan Harga</span>
-                    {discount > 0 && (
-                      <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 rounded">
-                        - Rp {discount.toLocaleString("id-ID")}
-                      </span>
-                    )}
-                  </label>
-                  {discount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setDiscount(0)}
-                      className="text-[11px] text-gray-400 hover:text-red-500 font-semibold"
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-
-                <div className="relative flex items-center">
-                  <span className="absolute left-3 text-xs font-bold text-gray-400 select-none">Rp</span>
-                  <input
-                    id="discount-input"
-                    type="number"
-                    min="0"
-                    max={subtotal}
-                    value={discount === 0 ? "" : discount}
-                    onChange={(e) => {
-                      const val = Math.max(0, parseFloat(e.target.value) || 0);
-                      setDiscount(val);
-                    }}
-                    placeholder="0 (masukkan potongan harga)"
-                    className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-700 rounded-lg text-sm font-bold text-slate-900 dark:text-slate-100 placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-white dark:focus:bg-[#1e2329]"
-                  />
-                </div>
-
-                {/* Shortcut pilihan cepat potongan harga */}
-                <div className="flex gap-1.5 overflow-x-auto pt-0.5">
-                  {[5000, 10000, 15000, 20000, 50000].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setDiscount(preset)}
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-colors shrink-0 ${
-                        discount === preset
-                          ? "bg-slate-900 text-white border-slate-900"
-                          : "bg-gray-50 dark:bg-[#1e2329] text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-800 hover:bg-gray-100 dark:hover:bg-[#252b33]"
-                      }`}
-                    >
-                      {preset >= 1000 ? `${preset / 1000}rb` : preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex justify-between items-center text-base font-bold text-slate-900 dark:text-slate-100 pt-2 border-t border-gray-200 dark:border-gray-800">
-                <span>Total Akhir</span>
-                <span className="text-lg text-slate-900 dark:text-white font-mono">
-                  Rp {totalAkhir.toLocaleString("id-ID")}
-                </span>
-              </div>
-            </div>
-
-            {/* Tombol & Indikator Upselling Kasir */}
-            <div className="pt-0.5">
-              <button
-                type="button"
-                onClick={() => setIsUpselling(prev => !prev)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border font-bold text-xs transition-all duration-300 ${
-                  isUpselling
-                    ? "bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white border-emerald-400 shadow-md shadow-emerald-500/25 ring-2 ring-emerald-400/50"
-                    : "bg-white dark:bg-[#13151a] text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700"
-                }`}
-                title="Klik untuk mengaktifkan atau menonaktifkan status upselling kasir."
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className={`p-1.5 rounded-lg flex items-center justify-center transition-all ${
-                    isUpselling 
-                      ? "bg-white/25 text-white shadow-inner animate-pulse" 
-                      : "bg-gray-100 dark:bg-[#1e2329] text-gray-400"
-                  }`}>
-                    <Sparkles className={`h-4 w-4 ${isUpselling ? "fill-amber-300 text-amber-300" : ""}`} />
-                  </div>
-                  <div className="text-left">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-xs tracking-tight">Upselling Kasir</span>
-                      {isUpselling ? (
-                        <span className="text-[10px] bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded-full font-black uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
-                          <TrendingUp className="h-2.5 w-2.5" /> MENYALA
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-gray-400 font-semibold">
-                          (Non-Aktif)
-                        </span>
-                      )}
+                      })()}
                     </div>
-                    <p className={`text-[10px] font-medium leading-tight ${isUpselling ? "text-emerald-100" : "text-gray-400"}`}>
-                      {isUpselling 
-                        ? `✨ Status Upselling Aktif (${totalItemQty} item)` 
-                        : "Klik untuk mengaktifkan upselling manual"}
-                    </p>
+                    <div className="shrink-0 flex items-center gap-1 bg-gray-50 dark:bg-[#1e2329] rounded-lg p-0.5 border border-gray-100 dark:border-gray-800/50">
+                      <button onClick={() => updateQty(item.id, item.qty - 1)} className="w-6 h-6 flex items-center justify-center bg-white dark:bg-[#13151a] rounded shadow-2xs text-gray-600 dark:text-gray-400 font-bold text-xs">-</button>
+                      <span className="w-6 text-center text-xs font-bold">{item.qty}</span>
+                      <button onClick={() => updateQty(item.id, item.qty + 1)} className="w-6 h-6 flex items-center justify-center bg-white dark:bg-[#13151a] rounded shadow-2xs text-gray-600 dark:text-gray-400 font-bold text-xs">+</button>
+                    </div>
                   </div>
-                </div>
-
-                <div className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 flex items-center shrink-0 ${
-                  isUpselling ? "bg-white" : "bg-gray-300 dark:bg-gray-700"
-                }`}>
-                  <div className={`w-4 h-4 rounded-full transition-transform duration-200 shadow-sm ${
-                    isUpselling ? "bg-emerald-600 translate-x-4" : "bg-white translate-x-0"
-                  }`} />
-                </div>
-              </button>
+                ))
+              )}
             </div>
 
-<div>
+            {/* Pelanggan / Member Selector */}
+            <div className="pt-2 border-t border-gray-100 dark:border-gray-800/60">
               <div className="flex justify-between items-center mb-1.5">
                 <label className="block text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1">
                   <span>Pelanggan / Member</span>
@@ -1219,15 +1121,14 @@ export default function PosPage() {
                   onClick={() => setIsCustomerModalOpen(true)}
                   className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-bold flex items-center gap-1"
                 >
-                  <UserPlus className="h-3.5 w-3.5" /> + Pelanggan Baru
+                  <UserPlus className="h-3.5 w-3.5" /> + Baru
                 </button>
               </div>
 
-              {/* JIKA BELUM ADA PELANGGAN TERPILIH: Kolom Pencarian Cerdas (Nama / No WA / Scan Barcode) */}
               {!currentCustomer ? (
                 <div className="relative">
                   <div className="relative flex items-center">
-                    <Search className="h-4 w-4 absolute left-3 text-gray-400 pointer-events-none" />
+                    <Search className="h-3.5 w-3.5 absolute left-3 text-gray-400 pointer-events-none" />
                     <input
                       type="text"
                       value={customerSearchQuery}
@@ -1236,8 +1137,8 @@ export default function PosPage() {
                         setIsCustomerSearchOpen(true);
                       }}
                       onFocus={() => setIsCustomerSearchOpen(true)}
-                      placeholder="Ketik Nama atau No. WA / Scan Barcode..."
-                      className="w-full pl-9 pr-8 py-2.5 bg-white dark:bg-[#13151a] border-2 border-dashed border-blue-400/80 dark:border-blue-600/80 rounded-xl text-xs font-semibold placeholder:text-gray-400 focus:outline-none focus:border-blue-600 focus:border-solid focus:ring-2 focus:ring-blue-500/20"
+                      placeholder="Ketik Nama atau No. WA / Scan..."
+                      className="w-full pl-8 pr-8 py-2 bg-gray-50 dark:bg-[#1a1f26] border border-dashed border-blue-400/80 dark:border-blue-600/80 rounded-xl text-xs font-semibold placeholder:text-gray-400 focus:outline-none focus:border-blue-600 focus:border-solid"
                     />
                     {customerSearchQuery && (
                       <button
@@ -1246,16 +1147,15 @@ export default function PosPage() {
                           setCustomerSearchQuery("");
                           setIsCustomerSearchOpen(false);
                         }}
-                        className="absolute right-2.5 p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                        className="absolute right-2.5 p-1 text-gray-400 hover:text-gray-600"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
 
-                  {/* Dropdown Hasil Pencarian Pelanggan */}
                   {isCustomerSearchOpen && (
-                    <div className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-800 rounded-xl shadow-xl divide-y divide-gray-100 dark:divide-gray-800">
+                    <div className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-800 rounded-xl shadow-xl divide-y divide-gray-100 dark:divide-gray-800">
                       {customers.filter((c: any) => {
                         if (!customerSearchQuery.trim()) return true;
                         const q = customerSearchQuery.toLowerCase().trim();
@@ -1265,7 +1165,7 @@ export default function PosPage() {
                       }).length === 0 ? (
                         <div className="p-3 text-center text-xs text-gray-400">
                           Pelanggan tidak ditemukan.
-                          <div className="mt-1.5">
+                          <div className="mt-1">
                             <button
                               type="button"
                               onClick={() => {
@@ -1305,11 +1205,11 @@ export default function PosPage() {
                                 playBeepSound(true);
                                 showFeedback('success', `✓ Pelanggan: ${c.name} (${level}) terpilih`);
                               }}
-                              className="w-full text-left px-3 py-2.5 hover:bg-blue-50 dark:hover:bg-blue-950/30 flex items-center justify-between transition-colors"
+                              className="w-full text-left px-3 py-2 hover:bg-blue-50 dark:hover:bg-blue-950/30 flex items-center justify-between transition-colors"
                             >
                               <div className="min-w-0 pr-2">
                                 <p className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate">{c.name}</p>
-                                <p className="text-[11px] text-gray-400 mt-0.5">{c.phone || "No WA belum diisi"}</p>
+                                <p className="text-[11px] text-gray-400">{c.phone || "-"}</p>
                               </div>
                               <div className="shrink-0 flex items-center gap-2">
                                 <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full ${levelColor}`}>
@@ -1327,113 +1227,118 @@ export default function PosPage() {
                   )}
                 </div>
               ) : (
-                /* KARTU PROFIL & INSIGHT PELANGGAN SAAT PELANGGAN DITEMUKAN */
-                <div className="bg-gradient-to-br from-white to-gray-50 dark:from-[#171a21] dark:to-[#13151a] border border-blue-200 dark:border-blue-900/60 rounded-xl p-3 shadow-xs space-y-2.5">
-                  {/* Header: Nama, No WA, Badge Level, & Tombol Ganti */}
-                  <div className="flex items-start justify-between gap-2 border-b border-gray-100 dark:border-gray-800 pb-2">
+                <div className="bg-gradient-to-br from-blue-50/60 to-white dark:from-[#171a21] dark:to-[#13151a] border border-blue-200 dark:border-blue-900/60 rounded-xl p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <UserCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-                        <h4 className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate">
-                          {currentCustomer.name}
-                        </h4>
+                        <UserCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                        <h4 className="font-bold text-xs text-gray-900 dark:text-gray-100 truncate">{currentCustomer.name}</h4>
+                        <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase ${
+                          (currentCustomer.customer_level || "REGULER") === 'VIP'
+                            ? 'bg-purple-100 text-purple-700'
+                            : (currentCustomer.customer_level || "REGULER") === 'GOLD'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          ★ {currentCustomer.customer_level || "REGULER"}
+                        </span>
                       </div>
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                        WA: {currentCustomer.phone || "-"}
+                      <p className="text-[10px] text-gray-500 mt-0.5">
+                        {totalCustomerPoints} Poin • {customerTrxCount}x Transaksi
                       </p>
                     </div>
-
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase shadow-2xs ${
-                        (currentCustomer.customer_level || "REGULER") === 'VIP'
-                          ? 'bg-purple-100 text-purple-700 border border-purple-300 dark:bg-purple-950 dark:text-purple-300'
-                          : (currentCustomer.customer_level || "REGULER") === 'GOLD'
-                          ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950 dark:text-amber-300'
-                          : 'bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300'
-                      }`}>
-                        ★ {currentCustomer.customer_level || "REGULER"}
-                      </span>
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedCustomerId("");
-                          setCustomerSearchQuery("");
-                        }}
+                        onClick={() => { setCustomerDetailTab('history'); setIsCustomerDetailOpen(true); }}
+                        className="text-[10px] font-bold text-blue-600 hover:underline px-1.5 py-0.5"
+                      >
+                        Detail
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setSelectedCustomerId(""); setCustomerSearchQuery(""); }}
                         title="Ganti Pelanggan"
-                        className="text-gray-400 hover:text-red-500 p-1 rounded-md hover:bg-gray-100 dark:hover:bg-[#1e2329]"
+                        className="text-gray-400 hover:text-red-500 p-1 rounded"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-
-                  {/* Grid 4 Metrik: Total Pembelian, Frekuensi, Terakhir Transaksi, & Poin */}
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="bg-white dark:bg-[#1e2329] p-2 rounded-lg border border-gray-100 dark:border-gray-800">
-                      <span className="text-[10px] text-gray-400 font-semibold block">Total Pembelian:</span>
-                      <span className="font-extrabold text-gray-900 dark:text-gray-100">
-                        Rp {totalCustomerSpend.toLocaleString("id-ID")}
-                      </span>
-                    </div>
-                    <div className="bg-white dark:bg-[#1e2329] p-2 rounded-lg border border-gray-100 dark:border-gray-800">
-                      <span className="text-[10px] text-gray-400 font-semibold block">Frekuensi Transaksi:</span>
-                      <span className="font-extrabold text-blue-600 dark:text-blue-400">
-                        {customerTrxCount}x Belanja
-                      </span>
-                    </div>
-                    <div className="bg-white dark:bg-[#1e2329] p-2 rounded-lg border border-gray-100 dark:border-gray-800">
-                      <span className="text-[10px] text-gray-400 font-semibold block">Terakhir Transaksi:</span>
-                      <span className="font-semibold text-gray-700 dark:text-gray-300 text-[10px] line-clamp-1" title={lastCustomerTrx}>
-                        {lastCustomerTrx}
-                      </span>
-                    </div>
-                    <div className="bg-white dark:bg-[#1e2329] p-2 rounded-lg border border-gray-100 dark:border-gray-800">
-                      <span className="text-[10px] text-gray-400 font-semibold block">Total Poin Loyalitas:</span>
-                      <span className="font-extrabold text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                        <Award className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                        {totalCustomerPoints} Poin
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Produk Favorit */}
-                  {favoriteProduct && (
-                    <div className="bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 p-2 rounded-lg text-[11px] flex items-center gap-1.5 text-rose-900 dark:text-rose-200 font-medium">
-                      <Heart className="h-3.5 w-3.5 text-rose-500 fill-rose-500 shrink-0" />
-                      <span className="truncate">
-                        <strong>Favorit:</strong> {favoriteProduct.name} ({favoriteProduct.totalQty}x dibeli)
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Tombol Lihat Riwayat Transaksi & Produk Pernah Dibeli */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomerDetailTab('history');
-                      setIsCustomerDetailOpen(true);
-                    }}
-                    className="w-full text-center py-1.5 px-3 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <History className="h-3.5 w-3.5" />
-                    Lihat Riwayat & Produk Pernah Dibeli ({customerTrxCount})
-                  </button>
                 </div>
               )}
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Channel Penjualan</label>
-              <div className="flex bg-gray-200 dark:bg-[#1e2329] rounded-lg p-1 gap-1">
+            {/* Diskon Manual & Upselling & Channel */}
+            <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-gray-800/60">
+              <div className="p-2 bg-gray-50/70 dark:bg-[#1a1f26] border border-gray-200/80 dark:border-gray-800 rounded-xl space-y-1.5">
+                <div className="flex justify-between items-center">
+                  <label htmlFor="discount-input" className="text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                    Potongan Harga Manual
+                  </label>
+                  {discount > 0 && (
+                    <button type="button" onClick={() => setDiscount(0)} className="text-[10px] text-red-500 font-semibold hover:underline">
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-gray-400">Rp</span>
+                    <input
+                      id="discount-input"
+                      type="number"
+                      min="0"
+                      max={subtotal}
+                      value={discount === 0 ? "" : discount}
+                      onChange={(e) => setDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                      placeholder="0"
+                      className="w-full pl-8 pr-2 py-1 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-700 rounded-lg text-xs font-bold"
+                    />
+                  </div>
+                  {[5000, 10000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDiscount(preset)}
+                      className={`text-[10px] font-bold px-2 py-1 rounded border shrink-0 ${
+                        discount === preset ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-[#13151a] text-gray-600 border-gray-200 dark:border-gray-700"
+                      }`}
+                    >
+                      {preset / 1000}rb
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsUpselling(prev => !prev)}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border font-bold text-xs transition-all ${
+                  isUpselling || totalItemQty > 1
+                    ? "bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700"
+                    : "bg-white dark:bg-[#13151a] text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-800"
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className={`h-3.5 w-3.5 ${(isUpselling || totalItemQty > 1) ? "text-amber-500 fill-amber-400" : ""}`} />
+                  Upselling {totalItemQty > 1 ? `(${totalItemQty} pcs - Otomatis)` : isUpselling ? "(Aktif)" : "(Manual)"}
+                </span>
+                <span className="text-[10px] font-extrabold uppercase">
+                  {isUpselling || totalItemQty > 1 ? "AKTIF" : "OFF"}
+                </span>
+              </button>
+
+              <div className="flex bg-gray-100 dark:bg-[#1e2329] rounded-lg p-0.5 gap-1">
                 {(["Toko", "WhatsApp", "Marketplace"] as const).map((channel) => (
                   <button
                     key={channel}
                     type="button"
                     onClick={() => setSalesChannel(channel)}
-                    className={`flex-1 text-xs font-bold py-1.5 rounded-md transition-all whitespace-nowrap ${
+                    className={`flex-1 text-[11px] font-bold py-1 rounded-md transition-all whitespace-nowrap ${
                       salesChannel === channel
-                        ? "bg-slate-900 text-white shadow-sm"
-                        : "bg-transparent text-gray-600 dark:text-gray-400 hover:bg-white dark:hover:bg-[#13151a]"
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-gray-600 dark:text-gray-400 hover:bg-white dark:hover:bg-[#13151a]"
                     }`}
                   >
                     {channel}
@@ -1441,82 +1346,225 @@ export default function PosPage() {
                 ))}
               </div>
             </div>
+          </div>
 
-            <div>
-              <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Pembayaran (Split)</label>
-              <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg px-3 py-2.5 space-y-2">
-                {([
-                  { label: "Tunai", value: payTunai, set: setPayTunai },
-                  { label: "Transfer", value: payTransfer, set: setPayTransfer },
-                  { label: "QRIS", value: payQris, set: setPayQris },
-                ] as const).map(row => (
-                  <div key={row.label} className="flex items-center gap-3">
-                    <span className="text-xs font-bold text-gray-600 dark:text-gray-400 w-16 shrink-0">{row.label}</span>
-                    <div className="relative flex-1 min-w-0">
-                      <input
-                        type="number"
-                        value={row.value || ""}
-                        onChange={e => row.set(Number(e.target.value))}
-                        onFocus={() => {
-                          if (row.label === "QRIS" && payQris === 0) {
-                            const remaining = totalAkhir - payTunai - payTransfer;
-                            if (remaining > 0) setPayQris(remaining);
-                          }
-                        }}
-                        className="w-full pl-3 pr-8 py-1.5 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-md text-sm text-right focus:outline-none focus:ring-1 focus:ring-blue-500 font-semibold"
-                      />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 font-bold pointer-events-none">Rp</span>
-                    </div>
-                  </div>
-                ))}
-
-                {payQris > 0 && (
-                  <div className="flex flex-col items-center gap-2 p-3 rounded-lg border border-dashed border-blue-300 bg-blue-50/50 dark:bg-blue-900/10">
-                    {dynamicQris ? (
-                      <>
-                        <div className="bg-white p-2 rounded-lg">
-                          <QRCodeSVG value={dynamicQris} size={180} level="M" />
-                        </div>
-                        <p className="text-xs font-bold text-gray-700 dark:text-gray-200">Scan untuk bayar QRIS</p>
-                        <p className="text-lg font-bold text-blue-700 dark:text-blue-300">Rp {payQris.toLocaleString("id-ID")}</p>
-                      </>
-                    ) : (
-                      <p className="text-xs text-red-500 font-semibold text-center">
-                        QRIS toko belum diatur. Owner: isi data QRIS di menu Pengaturan.
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-800/50">
-                  <span className="text-xs font-bold text-gray-600 dark:text-gray-400">Total Bayar:</span>
-                  <span className={`text-sm font-semibold ${totalBayar >= totalAkhir ? 'text-[#00a84e]' : 'text-red-500'}`}>
-                    Rp {totalBayar.toLocaleString()}
+          {/* STICKY BOTTOM FOOTER: Ringkasan Total + Metode Bayar + Tombol Bayar (Selalu terlihat tanpa scroll) */}
+          <div className="shrink-0 bg-[#f8fafc] dark:bg-[#0f1115] border-t border-gray-200 dark:border-gray-800 px-4 py-3 space-y-2.5">
+            {/* Ringkasan Total Pendekatan (a): Subtotal Reguler - Potongan Member - Diskon Manual = Total Akhir */}
+            <div className="space-y-1 text-xs">
+              <div className="flex justify-between items-center text-gray-600 dark:text-gray-400 font-medium">
+                <span>Subtotal{totalMemberSavings > 0 ? " (Reguler)" : ""}</span>
+                <span className="font-semibold text-gray-900 dark:text-gray-100">Rp {subtotalRegular.toLocaleString("id-ID")}</span>
+              </div>
+              {totalMemberSavings > 0 && (
+                <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400 font-bold">
+                  <span className="flex items-center gap-1">
+                    <Sparkles className="h-3 w-3 shrink-0" /> Potongan Member ({currentCustomer?.customer_level})
                   </span>
+                  <span>- Rp {totalMemberSavings.toLocaleString("id-ID")}</span>
                 </div>
-                {totalBayar > totalAkhir && (
-                  <div className="flex justify-between items-center text-xs font-bold text-gray-500 dark:text-gray-400">
-                    <span>Kembalian:</span>
-                    <span>Rp {(totalBayar - totalAkhir).toLocaleString()}</span>
-                  </div>
-                )}
+              )}
+              {effectiveManualDiscount > 0 && (
+                <div className="flex justify-between items-center text-rose-600 dark:text-rose-400 font-semibold">
+                  <span>Diskon Manual</span>
+                  <span>- Rp {effectiveManualDiscount.toLocaleString("id-ID")}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center pt-1.5 border-t border-gray-200 dark:border-gray-800">
+                <span className="text-sm font-bold text-slate-900 dark:text-white">Total Akhir</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white font-mono">
+                  Rp {totalAkhir.toLocaleString("id-ID")}
+                </span>
               </div>
             </div>
 
+            {/* Metode Bayar Tabs */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-4 gap-1 bg-gray-200/70 dark:bg-[#1e2329] p-0.5 rounded-lg">
+                {(["TUNAI", "QRIS", "TRANSFER", "SPLIT"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => selectPaymentMode(m)}
+                    className={`py-1.5 rounded-md text-[11px] font-bold transition-all whitespace-nowrap ${
+                      paymentMode === m
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-[#13151a]"
+                    }`}
+                  >
+                    {m === "SPLIT" ? "Split" : m === "TRANSFER" ? "Transfer" : m}
+                  </button>
+                ))}
+              </div>
+
+              {paymentMode === "TUNAI" && (
+                <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg p-2 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-gray-600 dark:text-gray-400 whitespace-nowrap">Uang Diterima</span>
+                    <div className="relative flex-1 min-w-0">
+                      <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] text-gray-400 font-bold">Rp</span>
+                      <input
+                        id="pay-tunai-input"
+                        type="number"
+                        min="0"
+                        value={payTunai || ""}
+                        onChange={(e) => setPayTunai(Math.max(0, Number(e.target.value) || 0))}
+                        placeholder="0"
+                        className="w-full pl-8 pr-2 py-1 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-700 rounded text-sm text-right font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPayTunai(totalAkhir)}
+                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1e2329] hover:bg-slate-200 text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                      >
+                        Uang Pas
+                      </button>
+                      {[50000, 100000].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setPayTunai(amt)}
+                          className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1e2329] hover:bg-slate-200 text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                        >
+                          {amt / 1000}rb
+                        </button>
+                      ))}
+                    </div>
+                    <span className={`text-[11px] font-bold whitespace-nowrap ${payTunai >= totalAkhir ? "text-emerald-600" : "text-gray-400"}`}>
+                      Kembali: Rp {Math.max(0, payTunai - totalAkhir).toLocaleString("id-ID")}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {paymentMode === "QRIS" && (
+                <div className="bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-blue-800 dark:text-blue-300">QRIS Otomatis</span>
+                  <span className="font-extrabold text-blue-700 dark:text-blue-200">Rp {totalAkhir.toLocaleString("id-ID")}</span>
+                </div>
+              )}
+
+              {paymentMode === "TRANSFER" && (
+                <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg p-2 flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-gray-600 dark:text-gray-400 whitespace-nowrap">Nominal Transfer</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={payTransfer || ""}
+                    onChange={(e) => setPayTransfer(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-2.5 py-1 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-700 rounded text-sm text-right font-bold"
+                  />
+                </div>
+              )}
+
+              {paymentMode === "SPLIT" && (
+                <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg p-2 grid grid-cols-3 gap-1.5 text-[11px]">
+                  <div>
+                    <span className="block text-[10px] font-bold text-gray-500 mb-0.5">Tunai</span>
+                    <input type="number" min="0" value={payTunai || ""} onChange={(e) => setPayTunai(Math.max(0, Number(e.target.value) || 0))} placeholder="0" className="w-full px-1.5 py-1 bg-gray-50 dark:bg-[#1e2329] border rounded text-right font-bold" />
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold text-gray-500 mb-0.5">Transfer</span>
+                    <input type="number" min="0" value={payTransfer || ""} onChange={(e) => setPayTransfer(Math.max(0, Number(e.target.value) || 0))} placeholder="0" className="w-full px-1.5 py-1 bg-gray-50 dark:bg-[#1e2329] border rounded text-right font-bold" />
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold text-gray-500 mb-0.5">QRIS</span>
+                    <input type="number" min="0" value={payQris || ""} onChange={(e) => setPayQris(Math.max(0, Number(e.target.value) || 0))} placeholder="0" className="w-full px-1.5 py-1 bg-gray-50 dark:bg-[#1e2329] border rounded text-right font-bold" />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <Button
-              onClick={handleCheckout}
-              disabled={isProcessing || cart.length === 0 || totalBayar < totalAkhir}
-              className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm text-sm"
+              id="pos-pay-button"
+              onClick={() => {
+                if (paymentMode === "QRIS") {
+                  setQrisPayStatus("waiting");
+                  setIsQrisModalOpen(true);
+                } else {
+                  handleCheckout();
+                }
+              }}
+              disabled={isProcessing || cart.length === 0 || (paymentMode !== "QRIS" && totalBayar < totalAkhir)}
+              className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm text-sm whitespace-nowrap shrink-0"
             >
-              {isProcessing ? "Memproses..." : "Selesaikan Transaksi"}
+              {isProcessing
+                ? "Memproses..."
+                : paymentMode === "QRIS"
+                ? `Bayar via QRIS (Rp ${totalAkhir.toLocaleString("id-ID")})`
+                : `Bayar (Rp ${totalAkhir.toLocaleString("id-ID")})`}
             </Button>
           </div>
         </div>
       </div>
 
+      {/* Modal Pembayaran QRIS */}
+      <Dialog open={isQrisModalOpen} onOpenChange={(o) => !isProcessing && setIsQrisModalOpen(o)}>
+        <DialogContent className="w-[95vw] sm:max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle className="text-center">Pembayaran QRIS Dinamis</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col items-center gap-3 py-2">
+            {qrisPayStatus === "success" ? (
+              <div className="w-full py-6 px-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex flex-col items-center gap-2 text-center">
+                <CheckCircle2 className="h-12 w-12 text-emerald-600 animate-bounce" />
+                <p className="text-base font-extrabold text-emerald-700 dark:text-emerald-300">Pembayaran Berhasil</p>
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  Nominal Rp {totalAkhir.toLocaleString("id-ID")} telah terverifikasi. Mencetak struk...
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm">
+                  <QRCodeSVG
+                    value={dynamicQris || `QRIS-SEPTY-SOFTLENS-${totalAkhir}`}
+                    size={200}
+                    level="M"
+                  />
+                </div>
+                <div className="text-center">
+                  <p className="text-xs text-gray-500 font-medium">Scan QRIS menggunakan e-Wallet / m-Banking</p>
+                  <p className="text-xl font-extrabold text-blue-700 dark:text-blue-400 mt-0.5">
+                    Rp {totalAkhir.toLocaleString("id-ID")}
+                  </p>
+                </div>
+                <div className="w-full pt-2 flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1"
+                    disabled={isProcessing}
+                    onClick={() => setIsQrisModalOpen(false)}
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    type="button"
+                    id="confirm-qris-paid-btn"
+                    disabled={isProcessing}
+                    onClick={async () => {
+                      setQrisPayStatus("success");
+                      await new Promise((r) => setTimeout(r, 900));
+                      await handleCheckout([{ payment_method: "QRIS", amount: totalAkhir }]);
+                    }}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    {isProcessing ? "Menyimpan..." : "Konfirmasi Berhasil"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {/* Modal Struk Setelah Pembayaran */}
       <Dialog open={!!receipt} onOpenChange={(o) => !o && setReceipt(null)}>
-        <DialogContent className="w-[95vw] sm:max-w-[460px] max-h-[92vh] overflow-y-auto">
+        <DialogContent className="w-[95vw] sm:max-w-[440px] max-h-[92vh] overflow-y-auto overflow-x-hidden">
           <DialogHeader>
             <div className="flex items-center justify-between gap-2 pr-4">
               <DialogTitle className="flex items-center gap-2 text-emerald-600 text-base">
@@ -1575,42 +1623,39 @@ export default function PosPage() {
                   Tips Agar Kertas Tidak Keluar Panjang di Komputer/Device Baru:
                 </div>
                 <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  Gunakan tombol <strong>Cetak Bluetooth</strong> atau <strong>Cetak USB Langsung</strong> agar kertas otomatis pas dan langsung berhenti di semua device tanpa perlu setting apa pun!
-                </p>
-                <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  Jika pakai <strong>Dialog Chrome (USB)</strong>: Pastikan ganti <em>Paper size</em> dari <span className="underline font-bold">3276 mm</span> ke ukuran pendek, dan <strong>hilangkan centang Headers & Footers</strong>.
+                  Gunakan tombol <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong> agar kertas otomatis pas dan langsung berhenti di semua device tanpa perlu setting apa pun!
                 </p>
               </div>
 
-              <div className="space-y-2">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="pt-2 flex flex-col gap-2 w-full">
+                <div className="flex flex-wrap gap-2 w-full">
                   <Button 
                     disabled={isBluetoothPrinting}
                     variant="outline"
-                    className="border-blue-500 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 font-bold text-xs py-2" 
+                    className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-blue-500 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 font-bold text-[11px] px-2.5 h-9" 
                     onClick={() => handlePrintBluetooth()}
                   >
-                    <Printer className="h-4 w-4 mr-1.5 text-blue-600" /> {isBluetoothPrinting ? "Menghubungkan..." : "1. Cetak Bluetooth (Nirkabel)"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-blue-600" /> {isBluetoothPrinting ? "Menghubungkan..." : "1. Bluetooth"}
                   </Button>
                   <Button 
                     disabled={isSerialPrinting}
                     variant="outline"
-                    className="border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-xs py-2" 
+                    className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-[11px] px-2.5 h-9" 
                     onClick={() => handlePrintSerial()}
                   >
-                    <Printer className="h-4 w-4 mr-1.5 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. Cetak USB Langsung (ESC/POS)"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB Direct"}
                   </Button>
-                </div>
-                <div className="flex gap-2">
-                  <Button variant="outline" className="w-24 text-xs font-semibold" onClick={() => setReceipt(null)}>Tutup</Button>
                   <Button 
                     disabled={isPrinting}
-                    className="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs py-2" 
+                    className="flex-1 min-w-[128px] shrink-0 whitespace-nowrap bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] px-2.5 h-9" 
                     onClick={() => handlePrintReceipt()}
                   >
-                    <Printer className="h-4 w-4 mr-1.5" /> {isPrinting ? "Membuka Dialog..." : "3. Cetak Dialog Chrome (USB)"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0" /> {isPrinting ? "Membuka..." : "3. Dialog Chrome"}
                   </Button>
                 </div>
+                <Button variant="outline" className="w-full shrink-0 whitespace-nowrap text-xs font-semibold h-9" onClick={() => setReceipt(null)}>
+                  Tutup
+                </Button>
               </div>
             </div>
           )}

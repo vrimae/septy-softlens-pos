@@ -215,15 +215,15 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
   ].filter(m => m.children.length > 0);
 
   return (
-    <aside className={cn("w-[280px] bg-white dark:bg-[#13151a] border-r border-gray-100 dark:border-gray-800/50 flex-col h-full shrink-0 select-none", !isMobile && "hidden md:flex", isMobile && "flex w-full")}>
-      <div className="h-20 flex items-center px-6 gap-3 shrink-0">
-        <div className="w-8 h-8 rounded-full bg-pink-100 flex items-center justify-center text-pink-500 font-bold italic text-xs shadow-sm">
+    <aside className={cn("w-[260px] bg-white dark:bg-[#13151a] border-r border-gray-100 dark:border-gray-800/50 flex-col h-screen sticky top-0 shrink-0 select-none overflow-hidden", !isMobile && "hidden md:flex", isMobile && "flex w-full h-full")}>
+      <div className="h-16 flex items-center px-5 gap-3 shrink-0 border-b border-gray-50 dark:border-gray-800/40">
+        <div className="w-8 h-8 rounded-full bg-pink-100 flex items-center justify-center text-pink-500 font-bold italic text-xs shadow-sm shrink-0">
           Septy
         </div>
-        <span className="font-semibold text-xl tracking-normal text-gray-900 dark:text-gray-100">Septy Softlens</span>
+        <span className="font-semibold text-lg tracking-normal text-gray-900 dark:text-gray-100 whitespace-nowrap">Septy Softlens</span>
       </div>
 
-      <div className="px-6 pb-4 shrink-0">
+      <div className="px-4 py-3 shrink-0">
         <div className="relative">
           <Search className="h-4 w-4 absolute left-3 top-2.5 text-gray-400" />
           <input 
@@ -231,12 +231,12 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
             value={searchMenu}
             onChange={(e) => setSearchMenu(e.target.value)}
             placeholder="Cari menu / fitur..." 
-            className="w-full pl-9 pr-4 py-2 bg-[#f8fafc] border border-gray-100 dark:border-gray-800/50 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-500 transition-all font-medium"
+            className="w-full pl-9 pr-4 py-2 bg-[#f8fafc] dark:bg-[#1e2329] border border-gray-100 dark:border-gray-800/50 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-500 transition-all font-medium"
           />
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto overflow-x-auto px-4 pb-4">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 pb-4">
         {/* Cabang Switcher Interaktif */}
         <div className="mb-6 relative">
           <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2 px-2">KONTINER AKTIF</p>

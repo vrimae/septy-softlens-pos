@@ -3,15 +3,16 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap } from "lucide-react";
+import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId } from "@/lib/supabase/db";
 import { auditService } from "@/lib/services/audit.service";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import * as XLSX from "xlsx";
 import Barcode from 'react-barcode';
-import useSWR from "swr";
+import useSWR, { mutate as globalMutate } from "swr";
 import { printProductLabel } from "@/lib/receipt";
+import { calculateAutoMemberPrices } from "@/lib/pricing";
 
 type Product = {
   id: string;
@@ -269,6 +270,16 @@ export default function ProductsPage() {
   // Nilai potongan harga member dari Pengaturan (default 3000 & 5000)
   const [memberDiscountGold, setMemberDiscountGold] = useState<number>(3000);
   const [memberDiscountVip, setMemberDiscountVip] = useState<number>(5000);
+
+  // Validation & Toast State
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [openActionRowId, setOpenActionRowId] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
 
   const formatDiscountLabel = (amount: number) => {
     if (amount <= 0) return "Rp 0";
@@ -747,10 +758,10 @@ export default function ProductsPage() {
     setProductCode("");
     setIsCodeManual(false);
     setName("");
-    setCostPrice("0");
-    setPriceRegular("0");
-    setPriceGold("0");
-    setPriceVip("0");
+    setCostPrice("");
+    setPriceRegular("");
+    setPriceGold("");
+    setPriceVip("");
     setIsGoldManual(false);
     setIsVipManual(false);
     setStock("0");
@@ -758,6 +769,7 @@ export default function ProductsPage() {
     setExpiryDate("");
     setExcelMatchedInfo(null);
     setMatchedExcelRowForEdit(null);
+    setFormErrors({});
     setIsModalOpen(true);
   };
 
@@ -1022,28 +1034,61 @@ export default function ProductsPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !productCode.trim()) return;
+    const errors: Record<string, string> = {};
 
-    const newStock = Math.max(0, parseInt(stock) || 0);
-    const prices = [costPrice, priceRegular, priceGold, priceVip].map(v => parseFloat(v) || 0);
-    if (prices.some(v => v < 0)) return alert("Harga tidak boleh negatif.");
+    const cleanName = name.trim();
+    const cleanCode = productCode.trim();
+    const parsedStock = stock === "" ? 0 : parseInt(stock, 10);
+    const parsedCost = parseFloat(costPrice);
+    const parsedReg = parseFloat(priceRegular);
+
+    if (!cleanName) errors.name = "Nama barang wajib diisi.";
+    if (!categoryId) errors.categoryId = "Kategori barang wajib dipilih.";
+    if (!cleanCode) errors.productCode = "Kode barang wajib diisi.";
+    if (isNaN(parsedStock) || parsedStock < 0) errors.stock = "Stok awal tidak boleh kurang dari 0.";
+    if (!costPrice.trim() || isNaN(parsedCost) || parsedCost <= 0) {
+      errors.costPrice = "HPP / Modal tidak boleh 0 atau kosong.";
+    }
+    if (!priceRegular.trim() || isNaN(parsedReg) || parsedReg <= 0) {
+      errors.priceRegular = "Harga Jual harus lebih dari Rp 0.";
+    }
+
+    const autoPrices = calculateAutoMemberPrices(
+      isNaN(parsedReg) ? 0 : parsedReg,
+      memberDiscountGold,
+      memberDiscountVip
+    );
+    const parsedGold = priceGold.trim() === "" ? autoPrices.priceGold : parseFloat(priceGold);
+    const parsedVip = priceVip.trim() === "" ? autoPrices.priceVip : parseFloat(priceVip);
+
+    if (isNaN(parsedGold) || parsedGold < 0) {
+      errors.priceGold = "Harga Gold tidak boleh negatif.";
+    }
+    if (isNaN(parsedVip) || parsedVip < 0) {
+      errors.priceVip = "Harga VIP tidak boleh negatif.";
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      return;
+    }
+    setFormErrors({});
+
+    const newStock = Math.max(0, parsedStock);
 
     setIsSubmitting(true);
     try {
       const payload: any = {
-        product_code: productCode.trim(),
-        name: name.trim(),
-        cost_price: prices[0],
-        price_regular: prices[1],
-        price_gold: prices[2],
-        price_vip: prices[3],
+        product_code: cleanCode,
+        name: cleanName,
+        cost_price: parsedCost,
+        price_regular: parsedReg,
+        price_gold: Math.max(0, parsedGold),
+        price_vip: Math.max(0, parsedVip),
         stock_global: newStock,
         expiry_date: expiryDate ? expiryDate : null,
+        category_id: categoryId,
       };
-      
-      if (categoryId) {
-        payload.category_id = categoryId;
-      }
 
       if (editingId) {
         const before = products.find((p: any) => p.id === editingId);
@@ -1070,7 +1115,9 @@ export default function ProductsPage() {
       }
 
       setIsModalOpen(false);
-      fetchProducts();
+      await fetchProducts();
+      await globalMutate('pos_products');
+      showToast("Barang berhasil disimpan");
     } catch (err: any) {
       alert(friendlyError(err));
     } finally {
@@ -1200,15 +1247,16 @@ export default function ProductsPage() {
           </div>
         </div>
         
-        <Table className="min-w-[700px]">
+        <div className="w-full overflow-x-auto">
+        <Table>
           <TableHeader>
             <TableRow className="bg-white dark:bg-[#13151a] hover:bg-white dark:bg-[#13151a] border-b-0">
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 w-[12%]">Kode</TableHead>
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 w-[23%]">Nama Produk</TableHead>
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 w-[12%]">Kategori</TableHead>
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 w-[20%]">Harga (Reguler / Member)</TableHead>
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 text-center w-[8%]">Stok</TableHead>
-              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-4 px-6 text-right w-[25%]">Aksi</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3 whitespace-nowrap">Kode</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3">Nama Produk</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3 whitespace-nowrap">Kategori</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3">Harga (Reguler / Member)</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3 text-center whitespace-nowrap">Stok</TableHead>
+              <TableHead className="font-bold text-gray-600 dark:text-gray-400 py-3.5 px-3 text-right whitespace-nowrap">Aksi</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -1236,31 +1284,31 @@ export default function ProductsPage() {
             ) : (
               filteredProducts.map((p: any) => (
                 <TableRow key={p.id} className="border-b border-gray-50 hover:bg-gray-50 dark:hover:bg-[#2a303c] dark:bg-[#1e2329]/50">
-                  <TableCell className="px-6 font-semibold text-gray-500 dark:text-gray-400 text-xs">{p.product_code}</TableCell>
-                  <TableCell className="px-6">
-                    <div className="font-bold text-gray-900 dark:text-gray-100">{p.name}</div>
+                  <TableCell className="px-3 py-3 font-semibold text-gray-500 dark:text-gray-400 text-xs whitespace-nowrap">{p.product_code}</TableCell>
+                  <TableCell className="px-3 py-3 min-w-[140px]">
+                    <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">{p.name}</div>
                     {p.is_active === false && (
                       <span className="inline-block mt-1 px-1.5 py-0.5 bg-red-100 text-red-600 text-[10px] font-bold rounded-sm uppercase tracking-wider">Nonaktif</span>
                     )}
                   </TableCell>
-                  <TableCell className="px-6">
-                    <span className="px-2.5 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-xs font-semibold rounded-md">
+                  <TableCell className="px-3 py-3 whitespace-nowrap">
+                    <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-xs font-semibold rounded-md">
                       {p.categories?.name || 'Umum'}
                     </span>
                   </TableCell>
-                  <TableCell className="px-6">
-                    <div className="font-bold text-gray-900 dark:text-gray-100">
+                  <TableCell className="px-3 py-3">
+                    <div className="font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                       Rp {Number(p.price_regular || 0).toLocaleString('id-ID')}
                     </div>
                     {(Number(p.price_gold || 0) > 0 || Number(p.price_vip || 0) > 0) ? (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1 mt-1 text-[10px]">
                         {Number(p.price_gold || 0) > 0 && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
                             Gold: Rp {Number(p.price_gold).toLocaleString('id-ID')}
                           </span>
                         )}
                         {Number(p.price_vip || 0) > 0 && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded font-semibold bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded font-semibold bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 whitespace-nowrap">
                             VIP: Rp {Number(p.price_vip).toLocaleString('id-ID')}
                           </span>
                         )}
@@ -1271,33 +1319,69 @@ export default function ProductsPage() {
                       </span>
                     )}
                   </TableCell>
-                  <TableCell className="px-6 text-center">
-                    <div className="inline-flex items-center justify-center min-w-[28px] h-7 px-2 bg-emerald-100 text-emerald-600 font-bold text-xs rounded-full">
+                  <TableCell className="px-3 py-3 text-center whitespace-nowrap">
+                    <div className={`inline-flex items-center justify-center min-w-[28px] h-7 px-2 font-bold text-xs rounded-full ${
+                      Number(p.stock_global || 0) <= 0
+                        ? "bg-rose-100 text-rose-600"
+                        : Number(p.stock_global || 0) <= 5
+                        ? "bg-amber-100 text-amber-700"
+                        : "bg-emerald-100 text-emerald-600"
+                    }`}>
                       {p.stock_global}
                     </div>
                   </TableCell>
-                  <TableCell className="px-6 text-right space-x-2 whitespace-nowrap">
-                    <button onClick={() => setPrintProduct(p)} className="text-[11px] font-bold px-2.5 py-1.5 rounded-md text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors">
-                      Cetak Label
-                    </button>
-                    <button onClick={() => setHistoryProduct(p)} className="text-[11px] font-bold px-2.5 py-1.5 rounded-md text-purple-600 bg-purple-100 hover:bg-purple-200 transition-colors">
-                      Histori Stok
-                    </button>
-                    <button onClick={() => handleOpenEditModal(p)} className="text-[11px] font-bold px-2.5 py-1.5 rounded-md text-blue-600 bg-blue-100 hover:bg-blue-200 transition-colors">
-                      Edit
-                    </button>
-                    <button onClick={() => { setAdjustProduct(p); setAdjustQty(""); setAdjustNote(""); }} className="text-[11px] font-bold px-2.5 py-1.5 rounded-md text-amber-600 bg-amber-100 hover:bg-amber-200 transition-colors">
-                      Koreksi Stok
-                    </button>
-                    <button onClick={() => handleDelete(p.id)} className="text-[11px] font-bold px-2.5 py-1.5 rounded-md text-red-500 bg-red-100 hover:bg-red-200 transition-colors">
-                      Hapus
-                    </button>
+                  <TableCell className="px-3 py-3 text-right whitespace-nowrap relative">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <button onClick={() => handleOpenEditModal(p)} className="text-[11px] font-bold px-2 py-1 rounded-md text-blue-600 bg-blue-100 hover:bg-blue-200 transition-colors whitespace-nowrap">
+                        Edit
+                      </button>
+                      <button onClick={() => { setAdjustProduct(p); setAdjustQty(""); setAdjustNote(""); }} className="text-[11px] font-bold px-2 py-1 rounded-md text-amber-700 bg-amber-100 hover:bg-amber-200 transition-colors whitespace-nowrap">
+                        Stok
+                      </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setOpenActionRowId(openActionRowId === p.id ? null : p.id)}
+                          aria-label={`Aksi lainnya ${p.name}`}
+                          className="p-1.5 rounded-md text-gray-600 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 transition-colors"
+                          title="Cetak Label, Histori Stok, Hapus"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                        {openActionRowId === p.id && (
+                          <div className="absolute right-0 mt-1 w-40 bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg z-30 py-1 text-left">
+                            <button
+                              type="button"
+                              onClick={() => { setPrintProduct(p); setOpenActionRowId(null); }}
+                              className="w-full px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-[#2a303c] flex items-center gap-2"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-gray-500" /> Cetak Label
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setHistoryProduct(p); setOpenActionRowId(null); }}
+                              className="w-full px-3 py-2 text-xs font-semibold text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/30 flex items-center gap-2"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" /> Histori Stok
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setOpenActionRowId(null); handleDelete(p.id); }}
+                              className="w-full px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Hapus Barang
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))
             )}
           </TableBody>
         </Table>
+        </div>
       </div>
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
@@ -1305,7 +1389,7 @@ export default function ProductsPage() {
           <DialogHeader>
             <DialogTitle>{editingId ? "Edit Barang" : "Tambah Barang Baru"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleSubmit} className="space-y-4 pt-4 max-h-[70vh] overflow-y-auto px-1">
+          <form noValidate onSubmit={handleSubmit} className="space-y-4 pt-4 max-h-[70vh] overflow-y-auto px-1">
             {matchedExcelRowForEdit && (
               <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg flex items-center justify-between text-xs">
                 <div>
@@ -1328,35 +1412,36 @@ export default function ProductsPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nama Barang</label>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nama Barang *</label>
                 <input 
-                  required 
                   type="text" 
                   placeholder="Cth: New Bluk Hazel -2.50"
                   value={name} 
-                  onChange={(e) => handleNameChange(e.target.value)} 
-                  className="w-full px-3 py-2 border rounded-lg" 
+                  onChange={(e) => { handleNameChange(e.target.value); setFormErrors(prev => ({ ...prev, name: "" })); }} 
+                  className={`w-full px-3 py-2 border rounded-lg ${formErrors.name ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
                 />
+                {formErrors.name && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.name}</p>}
               </div>
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Kategori</label>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Kategori *</label>
                 <select 
                   value={categoryId} 
-                  onChange={(e) => handleCategoryChange(e.target.value)} 
-                  className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329]"
+                  onChange={(e) => { handleCategoryChange(e.target.value); setFormErrors(prev => ({ ...prev, categoryId: "" })); }} 
+                  className={`w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] ${formErrors.categoryId ? 'border-red-500 ring-1 ring-red-400' : ''}`}
                 >
                   <option value="">-- Pilih Kategori --</option>
                   {categories.map((c: any) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
+                {formErrors.categoryId && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.categoryId}</p>}
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Kode Barang</label>
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Kode Barang *</label>
                   <button
                     type="button"
                     onClick={handleRegenerateCode}
@@ -1367,13 +1452,13 @@ export default function ProductsPage() {
                   </button>
                 </div>
                 <input 
-                  required 
                   type="text" 
                   placeholder="Ketik/scan kode atau terisi otomatis..."
                   value={productCode} 
-                  onChange={(e) => handleCodeChange(e.target.value)} 
-                  className="w-full px-3 py-2 border rounded-lg bg-gray-50/50 dark:bg-[#1e2329] font-mono text-sm" 
+                  onChange={(e) => { handleCodeChange(e.target.value); setFormErrors(prev => ({ ...prev, productCode: "" })); }} 
+                  className={`w-full px-3 py-2 border rounded-lg bg-gray-50/50 dark:bg-[#1e2329] font-mono text-sm ${formErrors.productCode ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
                 />
+                {formErrors.productCode && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.productCode}</p>}
                 {excelMatchedInfo && (
                   <p className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 inline-block animate-pulse"></span>
@@ -1382,8 +1467,9 @@ export default function ProductsPage() {
                 )}
               </div>
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Stok Awal</label>
-                <input required type="number" value={stock} onChange={(e) => setStock(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Stok Awal *</label>
+                <input type="number" min="0" value={stock} onChange={(e) => { setStock(e.target.value); setFormErrors(prev => ({ ...prev, stock: "" })); }} className={`w-full px-3 py-2 border rounded-lg ${formErrors.stock ? 'border-red-500 ring-1 ring-red-400' : ''}`} />
+                {formErrors.stock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.stock}</p>}
               </div>
               <div>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Kadaluarsa</label>
@@ -1391,13 +1477,19 @@ export default function ProductsPage() {
               </div>
             </div>
             <div>
-              <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Harga Pokok (HPP) / Modal</label>
-              <input type="number" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-gray-50 dark:bg-[#1e2329]" placeholder="0" />
+              <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Harga Pokok (HPP) / Modal *</label>
+              <input type="number" min="1" value={costPrice} onChange={(e) => { setCostPrice(e.target.value); setFormErrors(prev => ({ ...prev, costPrice: "" })); }} className={`w-full px-3 py-2 border rounded-lg bg-gray-50 dark:bg-[#1e2329] ${formErrors.costPrice ? 'border-red-500 ring-1 ring-red-400' : ''}`} placeholder="Contoh: 25000" />
+              {formErrors.costPrice ? (
+                <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.costPrice}</p>
+              ) : (costPrice === "0" && (
+                <p className="text-[11px] text-amber-600 font-semibold mt-1">⚠️ HPP bernilai 0. Masukkan harga modal yang valid sebelum menyimpan.</p>
+              ))}
             </div>
             <div className="grid grid-cols-3 gap-4 pt-2 border-t">
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Harga Jual / Reguler *</label>
-                <input required type="number" value={priceRegular} onChange={(e) => handlePriceRegularChange(e.target.value)} className="w-full px-3 py-2 border rounded-lg border-slate-200 dark:border-slate-800" placeholder="0" />
+                <input type="number" min="1" value={priceRegular} onChange={(e) => { handlePriceRegularChange(e.target.value); setFormErrors(prev => ({ ...prev, priceRegular: "" })); }} className={`w-full px-3 py-2 border rounded-lg ${formErrors.priceRegular ? 'border-red-500 ring-1 ring-red-400' : 'border-slate-200 dark:border-slate-800'}`} placeholder="Contoh: 40000" />
+                {formErrors.priceRegular && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.priceRegular}</p>}
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -1406,7 +1498,8 @@ export default function ProductsPage() {
                     {isGoldManual ? "(Manual)" : `(-${formatDiscountLabel(memberDiscountGold)} Otomatis)`}
                   </span>
                 </div>
-                <input type="number" value={priceGold} onChange={(e) => handlePriceGoldChange(e.target.value)} className="w-full px-3 py-2 border rounded-lg border-amber-300 bg-amber-50/20" placeholder="0" />
+                <input type="number" min="0" value={priceGold} onChange={(e) => { handlePriceGoldChange(e.target.value); setFormErrors(prev => ({ ...prev, priceGold: "" })); }} className="w-full px-3 py-2 border rounded-lg border-amber-300 bg-amber-50/20" placeholder="Otomatis" />
+                {formErrors.priceGold && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.priceGold}</p>}
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -1415,7 +1508,8 @@ export default function ProductsPage() {
                     {isVipManual ? "(Manual)" : `(-${formatDiscountLabel(memberDiscountVip)} Otomatis)`}
                   </span>
                 </div>
-                <input type="number" value={priceVip} onChange={(e) => handlePriceVipChange(e.target.value)} className="w-full px-3 py-2 border rounded-lg border-purple-300 bg-purple-50/20" placeholder="0" />
+                <input type="number" min="0" value={priceVip} onChange={(e) => { handlePriceVipChange(e.target.value); setFormErrors(prev => ({ ...prev, priceVip: "" })); }} className="w-full px-3 py-2 border rounded-lg border-purple-300 bg-purple-50/20" placeholder="Otomatis" />
+                {formErrors.priceVip && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.priceVip}</p>}
               </div>
             </div>
 
@@ -1761,6 +1855,13 @@ export default function ProductsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="fixed top-6 right-6 z-[100] bg-emerald-600 text-white px-4 py-3 rounded-xl shadow-xl flex items-center gap-2.5 text-sm font-bold animate-in fade-in slide-in-from-top-3 duration-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
     </div>
   );
 }
