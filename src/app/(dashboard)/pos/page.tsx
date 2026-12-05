@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { Search, ShoppingCart, Trash2, CheckCircle2, Plus, DollarSign, UserPlus, Printer, X, Zap, Download, Sparkles, TrendingUp, UserCheck, Heart, Award, History, Clock, ShoppingBag, Eye, User } from "lucide-react";
+import { Search, ShoppingCart, Trash2, CheckCircle2, Plus, DollarSign, UserPlus, Printer, X, Zap, Download, Sparkles, TrendingUp, UserCheck, Heart, Award, History, Clock, ShoppingBag, Eye, User, ScanBarcode, Camera, Type } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { salesService, cashflowService, customersService } from "@/lib/services";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -16,9 +16,11 @@ import {
 } from "@/components/ui/dialog";
 import useSWR, { mutate as globalMutate } from "swr";
 import { QRCodeSVG } from "qrcode.react";
+import Barcode from "react-barcode";
 import { buildDynamicQris } from "@/lib/qris";
 import { buildReceiptHtml, printReceipt, printReceiptViaBluetooth, printReceiptViaWebSerial, ReceiptData, PaperWidth } from "@/lib/receipt";
 import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
+import { findMatchingProduct, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
 
 type Product = {
   id: string;
@@ -55,14 +57,21 @@ export default function PosPage() {
   const scannerBufferRef = useRef<string>("");
   const lastKeyTimeRef = useRef<number>(0);
   const feedbackTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
 
   const [search, setSearch] = useState("");
+  const [scanMode, setScanMode] = useState<"code" | "barcode">("code");
+  const [codeDisplayMode, setCodeDisplayMode] = useState<"code" | "barcode">("code");
+  const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discount, setDiscount] = useState<number>(0);
   const [salesChannel, setSalesChannel] = useState<"Toko" | "WhatsApp" | "Marketplace">("Toko");
   const [scanFeedback, setScanFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   
-  // Persist cart to localStorage
+  // Persist cart & scan display preferences to localStorage
   useEffect(() => {
     const savedCart = localStorage.getItem('septy_pos_cart');
     if (savedCart) {
@@ -72,7 +81,28 @@ export default function PosPage() {
         console.error("Failed to parse saved cart");
       }
     }
+    const savedScanMode = localStorage.getItem('septy_pos_scan_mode');
+    if (savedScanMode === 'code' || savedScanMode === 'barcode') {
+      setScanMode(savedScanMode);
+    }
+    const savedDisplayMode = localStorage.getItem('septy_pos_code_display');
+    if (savedDisplayMode === 'code' || savedDisplayMode === 'barcode') {
+      setCodeDisplayMode(savedDisplayMode);
+    }
   }, []);
+
+  const handleScanModeChange = (mode: "code" | "barcode") => {
+    setScanMode(mode);
+    localStorage.setItem('septy_pos_scan_mode', mode);
+    if (mode === "barcode") {
+      setTimeout(() => scanInputRef.current?.focus(), 40);
+    }
+  };
+
+  const handleCodeDisplayChange = (mode: "code" | "barcode") => {
+    setCodeDisplayMode(mode);
+    localStorage.setItem('septy_pos_code_display', mode);
+  };
 
   useEffect(() => {
     localStorage.setItem('septy_pos_cart', JSON.stringify(cart));
@@ -161,7 +191,8 @@ export default function PosPage() {
   };
 
   const downloadKioskBat = () => {
-    const batText = `@echo off\r\necho Membuka Septy POS dalam Mode Langsung Cetak (Kiosk Print)...\r\nstart chrome.exe --kiosk-printing https://septy-pos-app.pages.dev/pos\r\nexit\r\n`;
+    const posUrl = typeof window !== "undefined" ? `${window.location.origin}/pos` : "https://erp-ss.vrimae.com/pos";
+    const batText = `@echo off\r\necho Membuka Septy POS dalam Mode Langsung Cetak (Kiosk Print)...\r\nstart chrome.exe --kiosk-printing ${posUrl}\r\nexit\r\n`;
     const blob = new Blob([batText], { type: "application/x-bat" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -388,57 +419,29 @@ export default function PosPage() {
   };
 
   const findProductByBarcode = (scannedCode: string): Product | undefined => {
-    const code = scannedCode.trim();
-    if (!code) return undefined;
-
-    const lower = code.toLowerCase();
-    const cleanAlpha = lower.replace(/[^a-z0-9]/g, '');
-
-    // 1. Exact match on product_code (case-insensitive)
-    let found = products.find(p => p.product_code?.trim().toLowerCase() === lower);
-    if (found) return found;
-
-    // 2. Alphanumeric match (ignoring dashes, dots, spaces, e.g. "ey-0001" vs "ey0001")
-    if (cleanAlpha.length >= 2) {
-      found = products.find(p => {
-        const pCodeClean = (p.product_code || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-        return pCodeClean === cleanAlpha;
-      });
-      if (found) return found;
-    }
-
-    // 3. Match by ID or SKU
-    found = products.find(p => p.id === code || (p as any).sku?.trim().toLowerCase() === lower);
-    if (found) return found;
-
-    // 4. Match by exact product name
-    found = products.find(p => p.name.trim().toLowerCase() === lower);
-    return found;
+    return findMatchingProduct(products, scannedCode);
   };
 
   const findCustomerByBarcode = (scannedCode: string): Customer | undefined => {
-    const code = scannedCode.trim().toLowerCase();
+    const code = normalizeScanCode(scannedCode).toLowerCase();
     if (!code || code.length < 2) return undefined;
     const cleanDigits = code.replace(/[^0-9]/g, '');
 
     return (customers || []).find((c: any) => {
-      // 1. Cek kecocokan exact ID
       if (c.id && c.id.toLowerCase() === code) return true;
-      // 2. Cek nomor HP (exact / substring)
       if (c.phone) {
         const cPhoneClean = c.phone.replace(/[^0-9]/g, '');
         if (cPhoneClean && cleanDigits && (cPhoneClean === cleanDigits || cPhoneClean.endsWith(cleanDigits) || cleanDigits.endsWith(cPhoneClean))) {
           return true;
         }
       }
-      // 3. Cek kecocokan nama member
       if (c.name && c.name.trim().toLowerCase() === code) return true;
       return false;
     });
   };
 
   const processBarcode = (code: string) => {
-    const trimmed = code.trim();
+    const trimmed = normalizeScanCode(code);
     if (!trimmed) return;
 
     // 1. Prioritas Scanner: Cek apakah barcode yang discan adalah kartu/identitas member pelanggan
@@ -461,37 +464,60 @@ export default function PosPage() {
     }
   };
 
+  const processBarcodeRef = useRef(processBarcode);
+  processBarcodeRef.current = processBarcode;
+
+  const handleScanInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const isScanSubmitKey = e.key === "Enter" || (scanMode === "barcode" && e.key === "Tab");
+    if (!isScanSubmitKey) return;
+
+    const currentVal = normalizeScanCode(search);
+    if (!currentVal) return;
+
+    const hasMatch = Boolean(findCustomerByBarcode(currentVal) || findProductByBarcode(currentVal));
+    if (scanMode === "barcode" || (e.key === "Enter" && hasMatch)) {
+      e.preventDefault();
+      e.stopPropagation();
+      scannerBufferRef.current = "";
+      setSearch("");
+      processBarcode(currentVal);
+    }
+  };
+
   // Global barcode scanner listener: captures automatic scans from connected USB/Bluetooth scanners
   // anywhere on the POS page completely automatically without needing any input field!
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // Do not intercept modifier keys
-      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape'].includes(e.key)) {
+      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(e.key)) {
         return;
       }
 
       // Do not intercept if modal is open
-      if (isExpenseModalOpen || isCustomerModalOpen || !!receipt) {
+      if (isExpenseModalOpen || isCustomerModalOpen || isCameraScannerOpen || !!receipt) {
         return;
       }
 
       const activeEl = document.activeElement;
+      if (activeEl === scanInputRef.current) {
+        // Dedicated POS scan/search box handles Enter/Tab cleanly via handleScanInputKeyDown regardless of scanner speed
+        return;
+      }
+
       const isInput = activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
 
       const now = Date.now();
       const elapsed = now - lastKeyTimeRef.current;
       lastKeyTimeRef.current = now;
 
-      // Inactivity threshold:
-      // If user is typing in another input (like search/name), only rapid scanner typing (< 75ms) is accepted.
-      // If user is NOT in any input (body, div, buttons, etc.), allow up to 250ms interval for bluetooth scanners.
-      const maxInterval = isInput ? 75 : 250;
+      // Toleransi jeda lebih longgar agar scanner Bluetooth/USB yang agak lambat tetap terbaca utuh
+      const maxInterval = isInput ? 140 : 320;
       if (elapsed > maxInterval) {
         scannerBufferRef.current = "";
       }
 
-      if (e.key === "Enter") {
-        const buffer = scannerBufferRef.current.trim();
+      if (e.key === "Enter" || (e.key === "Tab" && scannerBufferRef.current.trim().length >= 3)) {
+        const buffer = normalizeScanCode(scannerBufferRef.current);
 
         // If buffer has collected a barcode (>= 2 chars)
         if (buffer.length >= 2) {
@@ -499,22 +525,23 @@ export default function PosPage() {
           e.stopPropagation();
           scannerBufferRef.current = "";
 
-          // If scanner typed into an input (e.g. search bar), revert that text
+          // If scanner typed into another input, revert that text
           if (isInput && activeEl) {
             const inputEl = activeEl as HTMLInputElement;
             if (inputEl.value && inputEl.value.endsWith(buffer)) {
               inputEl.value = inputEl.value.slice(0, -buffer.length);
-              setSearch(prev => prev.endsWith(buffer) ? prev.slice(0, -buffer.length) : prev);
             }
           }
 
-          processBarcode(buffer);
+          processBarcodeRef.current(buffer);
           return;
         }
 
         scannerBufferRef.current = "";
         return;
       }
+
+      if (e.key === "Tab") return;
 
       // Buffer single printable characters
       if (e.key.length === 1) {
@@ -526,7 +553,85 @@ export default function PosPage() {
     return () => {
       window.removeEventListener("keydown", handleGlobalKeyDown, true);
     };
-  }, [products, isExpenseModalOpen, isCustomerModalOpen, receipt]);
+  }, [isExpenseModalOpen, isCustomerModalOpen, isCameraScannerOpen, receipt]);
+
+  // Camera barcode/QR scanner lifecycle when camera modal is open
+  useEffect(() => {
+    if (!isCameraScannerOpen) {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    setCameraError(null);
+
+    const startCameraScan = async () => {
+      const DetectorCtor = (window as any).BarcodeDetector;
+      if (!DetectorCtor) {
+        setCameraError("Browser ini belum mendukung scan kamera otomatis (BarcodeDetector). Gunakan scanner USB/Bluetooth atau ketik kode lalu tekan Enter.");
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Kamera tidak tersedia atau akses HTTPS ditolak browser.");
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        cameraStreamRef.current = stream;
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = stream;
+          await cameraVideoRef.current.play();
+        }
+        const detector = new DetectorCtor({
+          formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"],
+        });
+        const tick = async () => {
+          if (cancelled) return;
+          try {
+            if (cameraVideoRef.current && cameraVideoRef.current.readyState >= 2) {
+              const codes = await detector.detect(cameraVideoRef.current);
+              if (codes && codes.length > 0 && codes[0]?.rawValue) {
+                const scanned = normalizeScanCode(codes[0].rawValue);
+                if (scanned) {
+                  setIsCameraScannerOpen(false);
+                  processBarcodeRef.current(scanned);
+                  return;
+                }
+              }
+            }
+          } catch {}
+          if (!cancelled) {
+            timerId = window.setTimeout(tick, 220);
+          }
+        };
+        timerId = window.setTimeout(tick, 300);
+      } catch (err: any) {
+        setCameraError(`Gagal membuka kamera: ${err?.message || "Izin kamera ditolak"}`);
+      }
+    };
+
+    startCameraScan();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+    };
+  }, [isCameraScannerOpen]);
 
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -894,25 +999,130 @@ export default function PosPage() {
           </div>
         )}
 
-        {/* Search filter bar */}
-        <div className="relative">
-          <Search className="absolute left-3.5 top-3 h-4 w-4 text-gray-400" />
-          <input 
-            type="text" 
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Cari nama atau kode produk..." 
-            className="w-full pl-10 pr-9 py-2.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl text-sm focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs"
-          />
-          {search && (
-            <button 
-              type="button"
-              onClick={() => setSearch("")}
-              className="absolute right-3 top-3 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+        {/* Search & Scan Mode Bar */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Pilihan Mode Input: Kode Biasa vs Scan Barcode */}
+            <div className="inline-flex items-center bg-gray-100 dark:bg-[#1a1d24] p-1 rounded-xl border border-gray-200 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => handleScanModeChange("code")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  scanMode === "code"
+                    ? "bg-white dark:bg-[#13151a] text-slate-900 dark:text-white shadow-xs"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                }`}
+              >
+                <Type className="h-3.5 w-3.5" />
+                Kode / Cari Biasa
+              </button>
+              <button
+                type="button"
+                onClick={() => handleScanModeChange("barcode")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  scanMode === "barcode"
+                    ? "bg-blue-600 text-white shadow-xs"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                }`}
+              >
+                <ScanBarcode className="h-3.5 w-3.5" />
+                Scan Barcode
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Pilihan Tampilan Kode di Kartu Produk: Kode Teks vs Barcode */}
+              <div className="inline-flex items-center bg-gray-100 dark:bg-[#1a1d24] p-1 rounded-xl border border-gray-200 dark:border-gray-800">
+                <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 px-2 hidden sm:inline">Tampil:</span>
+                <button
+                  type="button"
+                  onClick={() => handleCodeDisplayChange("code")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                    codeDisplayMode === "code"
+                      ? "bg-white dark:bg-[#13151a] text-slate-900 dark:text-white shadow-xs"
+                      : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                  }`}
+                >
+                  Kode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCodeDisplayChange("barcode")}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                    codeDisplayMode === "barcode"
+                      ? "bg-white dark:bg-[#13151a] text-blue-600 dark:text-blue-400 shadow-xs"
+                      : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                  }`}
+                >
+                  Barcode
+                </button>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsCameraScannerOpen(true)}
+                className="h-8 px-2.5 rounded-xl text-xs font-bold border-gray-200 dark:border-gray-800 gap-1.5"
+                title="Scan barcode atau QR produk lewat kamera"
+              >
+                <Camera className="h-3.5 w-3.5 text-blue-600" />
+                <span className="hidden sm:inline">Kamera</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="relative">
+            {scanMode === "barcode" ? (
+              <ScanBarcode className="absolute left-3.5 top-3 h-4 w-4 text-blue-600" />
+            ) : (
+              <Search className="absolute left-3.5 top-3 h-4 w-4 text-gray-400" />
+            )}
+            <input 
+              ref={scanInputRef}
+              type="text" 
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              onKeyDown={handleScanInputKeyDown}
+              autoFocus={scanMode === "barcode"}
+              placeholder={
+                scanMode === "barcode"
+                  ? "Siap scan barcode USB/Bluetooth atau ketik kode lalu tekan Enter..."
+                  : "Cari nama atau kode produk (tekan Enter jika kode cocok)..."
+              }
+              className={`w-full pl-10 pr-24 py-2.5 bg-white dark:bg-[#13151a] border rounded-xl text-sm focus:outline-none shadow-2xs transition-colors ${
+                scanMode === "barcode"
+                  ? "border-blue-500 ring-2 ring-blue-500/20 font-mono"
+                  : "border-gray-200 dark:border-gray-800 focus:ring-1 focus:ring-blue-500"
+              }`}
+            />
+            <div className="absolute right-2 top-1.5 flex items-center gap-1">
+              {search && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = normalizeScanCode(search);
+                      if (!code) return;
+                      setSearch("");
+                      processBarcode(code);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold"
+                  >
+                    Scan
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                    aria-label="Hapus input"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Kategori Filter Tabs */}
@@ -965,12 +1175,27 @@ export default function PosPage() {
                 }`}
               >
                 <div>
-                  {/* Top row: Code on Left, Stock Pill on Right */}
-                  <div className="flex items-center justify-between gap-2">
+                  {/* Top row: Code or Barcode on Left, Stock Pill on Right */}
+                  <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
-                        {product.product_code}
-                      </span>
+                      {codeDisplayMode === "barcode" && product.product_code && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(product.product_code)) ? (
+                        <div className="bg-white px-1.5 py-0.5 rounded border border-gray-200 max-w-[175px] overflow-hidden">
+                          <Barcode
+                            value={formatBarcodeRenderValue(product.product_code)}
+                            format="CODE128"
+                            width={1.05}
+                            height={22}
+                            fontSize={9}
+                            margin={1}
+                            displayValue={true}
+                            background="transparent"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
+                          {product.product_code}
+                        </span>
+                      )}
                       {cartQty > 0 && (
                         <span className="bg-blue-600 text-white font-bold text-[10px] px-1.5 py-0.2 rounded-full shadow-2xs shrink-0">
                           {cartQty}x
@@ -2057,6 +2282,38 @@ export default function PosPage() {
               </DialogFooter>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Kamera Scan Barcode / QR */}
+      <Dialog open={isCameraScannerOpen} onOpenChange={(o) => setIsCameraScannerOpen(o)}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Camera className="h-5 w-5 text-blue-600" />
+              Scan Barcode / QR lewat Kamera
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {cameraError ? (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                {cameraError}
+              </div>
+            ) : (
+              <div className="relative rounded-xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+                <video ref={cameraVideoRef} className="w-full h-full object-cover" muted playsInline />
+                <div className="absolute inset-8 border-2 border-emerald-400/80 rounded-xl pointer-events-none shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+              </div>
+            )}
+            <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
+              Arahkan kamera ke barcode atau QR label produk. Produk otomatis masuk keranjang saat terbaca.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setIsCameraScannerOpen(false)} className="w-full">
+              Tutup
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

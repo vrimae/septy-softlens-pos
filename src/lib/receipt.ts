@@ -322,11 +322,20 @@ export type ProductLabelData = {
   price: number;
   code: string;
   storeName?: string;
+  codeFormat?: "barcode" | "qr" | "code";
 };
 
 export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: string): string {
   const esc = (s: string) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+  const codeFormat = data.codeFormat || "barcode";
+  const codeSection =
+    codeFormat === "code"
+      ? `<div class="code-box">${esc(data.code)}</div>`
+      : codeFormat === "qr"
+      ? `<div class="qr-wrap">${svgBarcodeHtml}</div><div class="code-caption">${esc(data.code)}</div>`
+      : `<div class="barcode-wrap">${svgBarcodeHtml}</div>`;
 
   return `<!doctype html>
 <html>
@@ -397,10 +406,43 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
     margin: 1px 0;
   }
   .barcode-wrap svg {
-    max-width: 42mm !important;
+    max-width: 43mm !important;
     height: auto !important;
     display: block;
     margin: 0 auto;
+    shape-rendering: crispEdges;
+  }
+  .qr-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin: 2px 0 1px 0;
+  }
+  .qr-wrap svg {
+    width: 22mm !important;
+    height: 22mm !important;
+    display: block;
+    shape-rendering: crispEdges;
+  }
+  .code-caption {
+    font-family: monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    margin-top: 1px;
+  }
+  .code-box {
+    display: inline-block;
+    border: 1.5px solid #000;
+    border-radius: 3px;
+    padding: 3px 8px;
+    margin: 3px 0;
+    font-family: monospace;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
   }
   @media print {
     @page {
@@ -418,7 +460,7 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
       margin: 0 auto !important;
       padding: 1mm 0.5mm !important;
     }
-    .barcode-wrap, .divider {
+    .barcode-wrap, .qr-wrap, .code-box, .divider {
       page-break-inside: avoid !important;
       break-inside: avoid !important;
     }
@@ -430,7 +472,7 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
   <div class="divider"></div>
   <div class="prod-name">${esc(data.name)}</div>
   <div class="prod-price">Rp ${rp(data.price)}</div>
-  <div class="barcode-wrap">${svgBarcodeHtml}</div>
+  ${codeSection}
   <div class="divider"></div>
 </body>
 </html>`;
