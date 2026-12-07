@@ -7,6 +7,7 @@ import {
   generateRetailBarcode,
   normalizeScanCode,
 } from "../barcode.ts";
+import { buildProductLabelHtml } from "../receipt.ts";
 
 const sampleProducts = [
   { id: "p1", product_code: "sf-0014", name: "Adelio", sku: "SKU-SF0014", barcode: null },
@@ -36,4 +37,23 @@ test("generateRetailBarcode produces valid 13-digit 899 EAN-13 barcode", () => {
 
 test("formatBarcodeRenderValue normalizes uppercase Code 128 printable payload", () => {
   assert.equal(formatBarcodeRenderValue(" sf-0014 "), "SF-0014");
+});
+
+test("buildProductLabelHtml renders exact 33x15mm @page size, compact QR layout, and multi-copy pages", () => {
+  const html = buildProductLabelHtml(
+    {
+      name: "Mageloy Eyelash + Remover",
+      price: 35000,
+      code: "le-0006",
+      codeFormat: "qr",
+      labelSize: "33x15",
+      copies: 2,
+    },
+    '<svg viewBox="0 0 21 21"></svg>'
+  );
+  assert.match(html, /size:\s*33mm\s+15mm/);
+  assert.match(html, /class="label-page label-33x15"/);
+  assert.equal((html.match(/class="label-page label-33x15"/g) || []).length, 2);
+  assert.match(html, /Rp 35\.000/);
+  assert.match(html, /le-0006/);
 });

@@ -317,12 +317,16 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
 // CETAK LABEL BARCODE PRODUK (THERMAL 58MM / STIKER LABEL)
 // ==============================================================================
 
+export type LabelPaperSize = "33x15" | "40x30" | "58x42";
+
 export type ProductLabelData = {
   name: string;
   price: number;
   code: string;
   storeName?: string;
   codeFormat?: "barcode" | "qr" | "code";
+  labelSize?: LabelPaperSize;
+  copies?: number;
 };
 
 export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: string): string {
@@ -330,12 +334,71 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
   const codeFormat = data.codeFormat || "barcode";
-  const codeSection =
-    codeFormat === "code"
-      ? `<div class="code-box">${esc(data.code)}</div>`
-      : codeFormat === "qr"
-      ? `<div class="qr-wrap">${svgBarcodeHtml}</div><div class="code-caption">${esc(data.code)}</div>`
-      : `<div class="barcode-wrap">${svgBarcodeHtml}</div>`;
+  const labelSize: LabelPaperSize = data.labelSize || "33x15";
+  const copies = Math.max(1, Math.min(50, Math.round(data.copies || 1)));
+
+  const dims =
+    labelSize === "33x15"
+      ? { pageW: "33mm", pageH: "15mm", boxW: "33mm", boxH: "14.5mm" }
+      : labelSize === "40x30"
+      ? { pageW: "40mm", pageH: "30mm", boxW: "40mm", boxH: "29mm" }
+      : { pageW: "58mm", pageH: "42mm", boxW: "48mm", boxH: "40.5mm" };
+
+  const renderSingleLabel = () => {
+    if (labelSize === "33x15") {
+      if (codeFormat === "qr") {
+        return `<div class="label-page label-33x15">
+          <div class="row-qr">
+            <div class="qr-box-33">${svgBarcodeHtml}</div>
+            <div class="info-33">
+              <div class="name-33">${esc(data.name)}</div>
+              <div class="price-33">Rp ${rp(data.price)}</div>
+              <div class="code-33">${esc(data.code)}</div>
+            </div>
+          </div>
+        </div>`;
+      }
+      if (codeFormat === "code") {
+        return `<div class="label-page label-33x15">
+          <div class="col-code-33">
+            <div class="name-33-single">${esc(data.name)}</div>
+            <div class="code-price-row-33">
+              <span class="code-pill-33">${esc(data.code)}</span>
+              <span class="price-33">Rp ${rp(data.price)}</span>
+            </div>
+          </div>
+        </div>`;
+      }
+      return `<div class="label-page label-33x15">
+        <div class="col-bar-33">
+          <div class="top-row-33">
+            <span class="name-33-single">${esc(data.name)}</span>
+            <span class="price-33-sm">Rp ${rp(data.price)}</span>
+          </div>
+          <div class="bar-box-33">${svgBarcodeHtml}</div>
+          <div class="code-33-center">${esc(data.code)}</div>
+        </div>
+      </div>`;
+    }
+
+    const codeSection =
+      codeFormat === "code"
+        ? `<div class="code-box">${esc(data.code)}</div>`
+        : codeFormat === "qr"
+        ? `<div class="qr-wrap">${svgBarcodeHtml}</div><div class="code-caption">${esc(data.code)}</div>`
+        : `<div class="barcode-wrap">${svgBarcodeHtml}</div>`;
+
+    return `<div class="label-page label-std">
+      <div class="store-tag">${esc(data.storeName || "Septy Softlens")}</div>
+      <div class="divider"></div>
+      <div class="prod-name">${esc(data.name)}</div>
+      <div class="prod-price">Rp ${rp(data.price)}</div>
+      ${codeSection}
+      <div class="divider"></div>
+    </div>`;
+  };
+
+  const pagesHtml = Array.from({ length: copies }, () => renderSingleLabel()).join("\n");
 
   return `<!doctype html>
 <html>
@@ -345,7 +408,7 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
 <title>Label ${esc(data.code)}</title>
 <style>
   @page {
-    size: 58mm 42mm;
+    size: ${dims.pageW} ${dims.pageH};
     margin: 0 !important;
   }
   * {
@@ -358,41 +421,213 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
     padding: 0 !important;
     background: #fff !important;
     color: #000 !important;
-    width: 48mm !important;
-    height: 42mm !important;
-  }
-  body {
+    width: ${dims.boxW} !important;
     font-family: Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-size: 10px;
-    line-height: 1.25;
-    width: 44mm;
-    max-width: 44mm;
-    margin: 0 auto !important;
-    padding: 1mm 0.5mm 1mm 0.5mm !important;
+  }
+  .label-page {
+    width: ${dims.boxW};
+    height: ${dims.boxH};
+    max-width: ${dims.boxW};
+    max-height: ${dims.boxH};
+    overflow: hidden;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .label-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  /* Compact 33x15mm sticker layout */
+  .label-33x15 {
+    padding: 0.8mm 1.2mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .row-qr {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 1.5mm;
+    width: 100%;
+    height: 100%;
+  }
+  .qr-box-33 {
+    width: 11.4mm;
+    height: 11.4mm;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qr-box-33 svg {
+    width: 11.4mm !important;
+    height: 11.4mm !important;
+    display: block;
+    shape-rendering: crispEdges;
+  }
+  .info-33 {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.4mm;
+    text-align: left;
+  }
+  .name-33 {
+    font-size: 6.4pt;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #000;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
     word-break: break-word;
+  }
+  .price-33 {
+    font-size: 8pt;
+    font-weight: 800;
+    line-height: 1.1;
+    color: #000;
+    white-space: nowrap;
+  }
+  .code-33 {
+    font-family: monospace;
+    font-size: 6pt;
+    font-weight: 700;
+    line-height: 1.05;
+    color: #000;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .col-bar-33 {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
     text-align: center;
   }
-  .center { text-align: center; }
-  .bold { font-weight: bold; }
+  .top-row-33 {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1mm;
+  }
+  .name-33-single {
+    font-size: 6pt;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #000;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    text-align: left;
+  }
+  .price-33-sm {
+    font-size: 6.5pt;
+    font-weight: 800;
+    line-height: 1.1;
+    color: #000;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .bar-box-33 {
+    width: 100%;
+    height: 7mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .bar-box-33 svg {
+    max-width: 30mm !important;
+    max-height: 7mm !important;
+    height: 7mm !important;
+    width: auto !important;
+    display: block;
+    shape-rendering: crispEdges;
+  }
+  .code-33-center {
+    font-family: monospace;
+    font-size: 5.8pt;
+    font-weight: 700;
+    line-height: 1;
+    color: #000;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+  }
+  .col-code-33 {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 0.8mm;
+  }
+  .col-code-33 .name-33-single {
+    text-align: center;
+    flex: none;
+    max-width: 100%;
+    font-size: 6.8pt;
+  }
+  .code-price-row-33 {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5mm;
+  }
+  .code-pill-33 {
+    border: 1px solid #000;
+    border-radius: 2px;
+    padding: 0.4mm 1.5mm;
+    font-family: monospace;
+    font-size: 7.2pt;
+    font-weight: 800;
+    text-transform: uppercase;
+    line-height: 1.1;
+  }
+
+  /* Larger 40x30mm and 58x42mm layouts */
+  .label-std {
+    padding: 1mm 1mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    margin: 0 auto;
+    word-break: break-word;
+  }
   .store-tag {
-    font-size: 8.5px;
+    font-size: ${labelSize === "40x30" ? "7pt" : "8.5px"};
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: #333;
-    margin-bottom: 2px;
+    margin-bottom: 1.5px;
   }
-  .divider { border-top: 1px dashed #000; margin: 2px 0; width: 100%; }
+  .divider { border-top: 1px dashed #000; margin: 1.5px 0; width: 100%; }
   .prod-name {
-    font-size: 10px;
+    font-size: ${labelSize === "40x30" ? "8pt" : "10px"};
     font-weight: bold;
-    line-height: 1.2;
+    line-height: 1.15;
     margin: 1px 0;
     word-break: break-word;
-    max-width: 43mm;
   }
   .prod-price {
-    font-size: 12px;
+    font-size: ${labelSize === "40x30" ? "9.5pt" : "12px"};
     font-weight: 800;
     margin: 1px 0 2px 0;
     color: #000;
@@ -406,7 +641,8 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
     margin: 1px 0;
   }
   .barcode-wrap svg {
-    max-width: 43mm !important;
+    max-width: ${labelSize === "40x30" ? "36mm" : "43mm"} !important;
+    max-height: ${labelSize === "40x30" ? "11mm" : "16mm"} !important;
     height: auto !important;
     display: block;
     margin: 0 auto;
@@ -417,63 +653,49 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
     display: flex;
     justify-content: center;
     align-items: center;
-    margin: 2px 0 1px 0;
+    margin: 1.5px 0 1px 0;
   }
   .qr-wrap svg {
-    width: 22mm !important;
-    height: 22mm !important;
+    width: ${labelSize === "40x30" ? "13mm" : "19mm"} !important;
+    height: ${labelSize === "40x30" ? "13mm" : "19mm"} !important;
     display: block;
     shape-rendering: crispEdges;
   }
   .code-caption {
     font-family: monospace;
-    font-size: 9.5px;
+    font-size: 8.5px;
     font-weight: 700;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.4px;
     margin-top: 1px;
+    text-transform: uppercase;
   }
   .code-box {
     display: inline-block;
     border: 1.5px solid #000;
     border-radius: 3px;
-    padding: 3px 8px;
-    margin: 3px 0;
+    padding: 2.5px 7px;
+    margin: 2px 0;
     font-family: monospace;
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 800;
     letter-spacing: 0.8px;
     text-transform: uppercase;
   }
   @media print {
     @page {
-      size: 58mm 42mm;
+      size: ${dims.pageW} ${dims.pageH};
       margin: 0 !important;
     }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
-      width: 48mm !important;
-    }
-    body {
-      width: 44mm !important;
-      max-width: 44mm !important;
-      margin: 0 auto !important;
-      padding: 1mm 0.5mm !important;
-    }
-    .barcode-wrap, .qr-wrap, .code-box, .divider {
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
+      width: ${dims.boxW} !important;
     }
   }
 </style>
 </head>
 <body>
-  <div class="store-tag">${esc(data.storeName || "Septy Softlens")}</div>
-  <div class="divider"></div>
-  <div class="prod-name">${esc(data.name)}</div>
-  <div class="prod-price">Rp ${rp(data.price)}</div>
-  ${codeSection}
-  <div class="divider"></div>
+  ${pagesHtml}
 </body>
 </html>`;
 }

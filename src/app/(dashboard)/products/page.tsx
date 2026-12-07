@@ -12,7 +12,7 @@ import * as XLSX from "xlsx";
 import Barcode from 'react-barcode';
 import { QRCodeSVG } from "qrcode.react";
 import useSWR, { mutate as globalMutate } from "swr";
-import { printProductLabel } from "@/lib/receipt";
+import { printProductLabel, LabelPaperSize } from "@/lib/receipt";
 import { calculateAutoMemberPrices } from "@/lib/pricing";
 import { formatBarcodeRenderValue, generateRetailBarcode, normalizeScanCode } from "@/lib/barcode";
 
@@ -327,12 +327,18 @@ export default function ProductsPage() {
   // Cetak Label Modal & Code Display Preference
   const [printProduct, setPrintProduct] = useState<Product | null>(null);
   const [labelFormat, setLabelFormat] = useState<"barcode" | "qr" | "code">("barcode");
+  const [labelSize, setLabelSize] = useState<LabelPaperSize>("33x15");
+  const [labelCopies, setLabelCopies] = useState<number>(1);
   const [tableCodeMode, setTableCodeMode] = useState<"code" | "barcode">("code");
 
   useEffect(() => {
     const savedLabelFmt = localStorage.getItem("septy_label_format");
     if (savedLabelFmt === "barcode" || savedLabelFmt === "qr" || savedLabelFmt === "code") {
       setLabelFormat(savedLabelFmt);
+    }
+    const savedLabelSize = localStorage.getItem("septy_label_size");
+    if (savedLabelSize === "33x15" || savedLabelSize === "40x30" || savedLabelSize === "58x42") {
+      setLabelSize(savedLabelSize);
     }
     const savedTableMode = localStorage.getItem("septy_products_code_display");
     if (savedTableMode === "code" || savedTableMode === "barcode") {
@@ -343,6 +349,11 @@ export default function ProductsPage() {
   const handleLabelFormatChange = (fmt: "barcode" | "qr" | "code") => {
     setLabelFormat(fmt);
     localStorage.setItem("septy_label_format", fmt);
+  };
+
+  const handleLabelSizeChange = (size: LabelPaperSize) => {
+    setLabelSize(size);
+    localStorage.setItem("septy_label_size", size);
   };
 
   const handleTableCodeModeChange = (mode: "code" | "barcode") => {
@@ -1695,99 +1706,209 @@ export default function ProductsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Cetak Label Produk (Pilihan Barcode / QR Code / Kode Biasa) */}
-      <Dialog open={!!printProduct} onOpenChange={(o) => { if (!o) setPrintProduct(null); }}>
-        <DialogContent className="sm:max-w-[430px]">
+      {/* Modal Cetak Label Produk (Pilihan Barcode / QR Code / Kode Biasa & Ukuran Stiker) */}
+      <Dialog open={!!printProduct} onOpenChange={(o) => { if (!o) { setPrintProduct(null); setLabelCopies(1); } }}>
+        <DialogContent className="sm:max-w-[450px]">
           <DialogHeader>
             <DialogTitle>Cetak Label Produk</DialogTitle>
           </DialogHeader>
 
-          <div className="grid grid-cols-3 gap-1.5 bg-gray-100 dark:bg-[#1a1d24] p-1 rounded-xl border border-gray-200 dark:border-gray-800">
-            <button
-              type="button"
-              onClick={() => handleLabelFormatChange("barcode")}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
-                labelFormat === "barcode"
-                  ? "bg-white dark:bg-[#13151a] text-blue-600 dark:text-blue-400 shadow-xs"
-                  : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
-              }`}
-            >
-              <ScanBarcode className="h-3.5 w-3.5" />
-              Barcode
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLabelFormatChange("qr")}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
-                labelFormat === "qr"
-                  ? "bg-white dark:bg-[#13151a] text-emerald-600 dark:text-emerald-400 shadow-xs"
-                  : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
-              }`}
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              QR Code
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLabelFormatChange("code")}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
-                labelFormat === "code"
-                  ? "bg-white dark:bg-[#13151a] text-slate-900 dark:text-white shadow-xs"
-                  : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
-              }`}
-            >
-              <Type className="h-3.5 w-3.5" />
-              Kode Biasa
-            </button>
+          <div className="space-y-2.5">
+            {/* Pilih Format Kode */}
+            <div className="grid grid-cols-3 gap-1.5 bg-gray-100 dark:bg-[#1a1d24] p-1 rounded-xl border border-gray-200 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => handleLabelFormatChange("barcode")}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
+                  labelFormat === "barcode"
+                    ? "bg-white dark:bg-[#13151a] text-blue-600 dark:text-blue-400 shadow-xs"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                }`}
+              >
+                <ScanBarcode className="h-3.5 w-3.5" />
+                Barcode
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLabelFormatChange("qr")}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
+                  labelFormat === "qr"
+                    ? "bg-white dark:bg-[#13151a] text-emerald-600 dark:text-emerald-400 shadow-xs"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                }`}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                QR Code
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLabelFormatChange("code")}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-all ${
+                  labelFormat === "code"
+                    ? "bg-white dark:bg-[#13151a] text-slate-900 dark:text-white shadow-xs"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                }`}
+              >
+                <Type className="h-3.5 w-3.5" />
+                Kode Biasa
+              </button>
+            </div>
+
+            {/* Pilih Ukuran Kertas Stiker & Jumlah Copy */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center bg-gray-100 dark:bg-[#1a1d24] p-1 rounded-xl border border-gray-200 dark:border-gray-800 text-[11px]">
+                {([
+                  { id: "33x15", label: "33 × 15 mm" },
+                  { id: "40x30", label: "40 × 30 mm" },
+                  { id: "58x42", label: "58 × 42 mm" },
+                ] as const).map((sz) => (
+                  <button
+                    key={sz.id}
+                    type="button"
+                    onClick={() => handleLabelSizeChange(sz.id)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition-all whitespace-nowrap ${
+                      labelSize === sz.id
+                        ? "bg-white dark:bg-[#13151a] text-slate-900 dark:text-white shadow-xs"
+                        : "text-gray-500 dark:text-gray-400 hover:text-gray-800"
+                    }`}
+                  >
+                    {sz.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 bg-gray-100 dark:bg-[#1a1d24] px-2 py-1 rounded-xl border border-gray-200 dark:border-gray-800 text-xs">
+                <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400">Qty:</span>
+                <button
+                  type="button"
+                  onClick={() => setLabelCopies((c) => Math.max(1, c - 1))}
+                  className="w-5 h-5 rounded bg-white dark:bg-[#13151a] font-bold text-slate-800 dark:text-white hover:bg-gray-50 flex items-center justify-center"
+                >
+                  -
+                </button>
+                <span className="w-6 text-center font-bold tabular-nums">{labelCopies}</span>
+                <button
+                  type="button"
+                  onClick={() => setLabelCopies((c) => Math.min(50, c + 1))}
+                  className="w-5 h-5 rounded bg-white dark:bg-[#13151a] font-bold text-slate-800 dark:text-white hover:bg-gray-50 flex items-center justify-center"
+                >
+                  +
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-col items-center justify-center p-5 bg-slate-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl my-2">
-            <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 flex flex-col items-center max-w-[270px] w-full" id="barcode-preview-area">
-              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Septy Softlens</span>
-              <p className="font-bold text-center text-gray-900 text-sm mb-1 leading-tight line-clamp-2">{printProduct?.name}</p>
-              <p className="text-sm font-extrabold text-blue-600 mb-2">Rp {(printProduct?.price_regular || 0).toLocaleString('id-ID')}</p>
-              {printProduct?.product_code && (
-                labelFormat === "code" ? (
-                  <div className="px-3.5 py-1.5 border-2 border-slate-900 rounded-md font-mono font-extrabold text-base tracking-wider text-slate-900 uppercase">
-                    {normalizeScanCode(printProduct.product_code)}
-                  </div>
-                ) : labelFormat === "qr" ? (
-                  <div className="flex flex-col items-center gap-1.5">
-                    <QRCodeSVG
-                      value={normalizeScanCode(printProduct.product_code)}
-                      size={96}
-                      level="M"
-                      bgColor="#ffffff"
-                      fgColor="#000000"
-                    />
-                    <span className="font-mono text-xs font-bold text-gray-800 tracking-wider uppercase">
+          <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl my-2">
+            {labelSize === "33x15" ? (
+              <div
+                id="barcode-preview-area"
+                className="bg-white rounded-md shadow-sm border-2 border-dashed border-slate-300 px-2.5 py-1.5 flex items-center justify-center overflow-hidden"
+                style={{ width: "264px", height: "120px" }}
+              >
+                {printProduct?.product_code && (
+                  labelFormat === "qr" ? (
+                    <div className="flex items-center gap-3 w-full h-full">
+                      <div className="shrink-0 bg-white flex items-center justify-center">
+                        <QRCodeSVG
+                          value={normalizeScanCode(printProduct.product_code)}
+                          size={88}
+                          level="M"
+                          bgColor="#ffffff"
+                          fgColor="#000000"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5 text-left">
+                        <p className="font-bold text-gray-900 text-xs leading-tight line-clamp-2">{printProduct.name}</p>
+                        <p className="text-sm font-extrabold text-gray-900">Rp {(printProduct.price_regular || 0).toLocaleString('id-ID')}</p>
+                        <p className="font-mono text-[11px] font-bold text-gray-700 uppercase truncate">{normalizeScanCode(printProduct.product_code)}</p>
+                      </div>
+                    </div>
+                  ) : labelFormat === "code" ? (
+                    <div className="flex flex-col items-center justify-center gap-2 w-full text-center">
+                      <p className="font-bold text-gray-900 text-xs leading-tight line-clamp-1 max-w-full">{printProduct.name}</p>
+                      <div className="flex items-center justify-center gap-2.5">
+                        <span className="px-2.5 py-0.5 border-2 border-slate-900 rounded font-mono font-extrabold text-sm text-slate-900 uppercase">
+                          {normalizeScanCode(printProduct.product_code)}
+                        </span>
+                        <span className="text-sm font-extrabold text-gray-900">Rp {(printProduct.price_regular || 0).toLocaleString('id-ID')}</span>
+                      </div>
+                    </div>
+                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(printProduct.product_code)) ? (
+                    <div className="flex flex-col justify-between items-center w-full h-full py-0.5">
+                      <div className="flex items-baseline justify-between gap-2 w-full">
+                        <p className="font-bold text-gray-900 text-[11px] truncate text-left flex-1">{printProduct.name}</p>
+                        <p className="text-xs font-extrabold text-gray-900 shrink-0">Rp {(printProduct.price_regular || 0).toLocaleString('id-ID')}</p>
+                      </div>
+                      <div className="w-full flex justify-center overflow-hidden">
+                        <Barcode
+                          value={formatBarcodeRenderValue(printProduct.product_code)}
+                          format="CODE128"
+                          width={1.35}
+                          height={46}
+                          margin={2}
+                          displayValue={false}
+                          background="transparent"
+                        />
+                      </div>
+                      <span className="font-mono text-[11px] font-bold text-gray-800 uppercase tracking-wider leading-none">
+                        {normalizeScanCode(printProduct.product_code)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="px-2 py-1 text-xs text-amber-800 font-semibold text-center">
+                      Gunakan QR Code atau Kode Biasa.
+                    </div>
+                  )
+                )}
+              </div>
+            ) : (
+              <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 flex flex-col items-center max-w-[270px] w-full" id="barcode-preview-area">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Septy Softlens</span>
+                <p className="font-bold text-center text-gray-900 text-sm mb-1 leading-tight line-clamp-2">{printProduct?.name}</p>
+                <p className="text-sm font-extrabold text-blue-600 mb-2">Rp {(printProduct?.price_regular || 0).toLocaleString('id-ID')}</p>
+                {printProduct?.product_code && (
+                  labelFormat === "code" ? (
+                    <div className="px-3.5 py-1.5 border-2 border-slate-900 rounded-md font-mono font-extrabold text-base tracking-wider text-slate-900 uppercase">
                       {normalizeScanCode(printProduct.product_code)}
-                    </span>
-                  </div>
-                ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(printProduct.product_code)) ? (
-                  <div className="w-full flex justify-center overflow-x-auto">
-                    <Barcode
-                      value={formatBarcodeRenderValue(printProduct.product_code)}
-                      format="CODE128"
-                      width={1.55}
-                      height={46}
-                      fontSize={12}
-                      margin={4}
-                      background="transparent"
-                    />
-                  </div>
-                ) : (
-                  <div className="px-3 py-1.5 border border-amber-300 bg-amber-50 rounded text-xs text-amber-800 font-semibold text-center">
-                    Kode mengandung karakter non-ASCII. Gunakan mode QR Code atau Kode Biasa.
-                  </div>
-                )
-              )}
-            </div>
-            {labelFormat === "barcode" && (
-              <p className="text-[11px] text-gray-500 dark:text-gray-400 text-center mt-2.5 leading-snug">
-                Tips: Bila garis barcode 1D sulit terbaca di stiker sempit 58mm, pilih <b>QR Code</b> atau gunakan kode angka <b>Barcode 899</b> di Edit Barang.
-              </p>
+                    </div>
+                  ) : labelFormat === "qr" ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <QRCodeSVG
+                        value={normalizeScanCode(printProduct.product_code)}
+                        size={88}
+                        level="M"
+                        bgColor="#ffffff"
+                        fgColor="#000000"
+                      />
+                      <span className="font-mono text-xs font-bold text-gray-800 tracking-wider uppercase">
+                        {normalizeScanCode(printProduct.product_code)}
+                      </span>
+                    </div>
+                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(printProduct.product_code)) ? (
+                    <div className="w-full flex justify-center overflow-x-auto">
+                      <Barcode
+                        value={formatBarcodeRenderValue(printProduct.product_code)}
+                        format="CODE128"
+                        width={1.55}
+                        height={46}
+                        fontSize={12}
+                        margin={4}
+                        background="transparent"
+                      />
+                    </div>
+                  ) : (
+                    <div className="px-3 py-1.5 border border-amber-300 bg-amber-50 rounded text-xs text-amber-800 font-semibold text-center">
+                      Kode mengandung karakter non-ASCII. Gunakan mode QR Code atau Kode Biasa.
+                    </div>
+                  )
+                )}
+              </div>
             )}
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 text-center mt-2.5 leading-snug">
+              {labelSize === "33x15"
+                ? "Layout khusus stiker 33×15 mm: pas 1 stiker tanpa terpotong ke stiker berikutnya."
+                : "Tips: Untuk stiker kecil 33×15 mm, pilih ukuran 33 × 15 mm di atas agar pas."}
+            </p>
           </div>
 
           <DialogFooter className="mt-2 pt-3 border-t">
@@ -1804,11 +1925,13 @@ export default function ProductsPage() {
                   code: printProduct.product_code,
                   storeName: "Septy Softlens",
                   codeFormat: labelFormat,
+                  labelSize,
+                  copies: labelCopies,
                 }, svgHtml);
               }} 
               className="bg-slate-900 hover:bg-slate-800 text-white font-bold"
             >
-              <Printer className="h-4 w-4 mr-2" /> Cetak Label
+              <Printer className="h-4 w-4 mr-2" /> Cetak {labelCopies > 1 ? `(${labelCopies} Label)` : "Label"}
             </Button>
           </DialogFooter>
         </DialogContent>
