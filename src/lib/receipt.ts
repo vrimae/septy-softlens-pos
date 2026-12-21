@@ -164,6 +164,9 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
     color: #000 !important;
     box-sizing: border-box !important;
     font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: none !important;
+    text-rendering: optimizeSpeed !important;
+    font-kerning: none;
   }
   ${p}.center { text-align: center; }
   ${p}.bold { font-weight: 700; }
