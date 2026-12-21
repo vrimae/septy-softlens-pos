@@ -293,8 +293,8 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
   iframe.style.position = "fixed";
   iframe.style.right = "0";
   iframe.style.bottom = "0";
-  iframe.style.width = "1px";
-  iframe.style.height = "1px";
+  iframe.style.width = `${paper}mm`;
+  iframe.style.height = "10mm";
   iframe.style.border = "none";
   iframe.style.margin = "0";
   iframe.style.padding = "0";
@@ -309,6 +309,7 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
     return;
   }
 
+  const estimatedMm = calculateReceiptHeightMm(d, paper);
   doc.open();
   doc.write(buildReceiptHtml(d, paper));
   doc.close();
@@ -325,14 +326,15 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
   activeReceiptPrintTimer = setTimeout(() => {
     activeReceiptPrintTimer = null;
     try {
-      // Ukur tinggi aktual struk yang ter-render di DOM agar pas tepat 1 halaman (tidak terpotong & tidak meluber ke halaman 2)
+      // Ukur tinggi aktual struk yang ter-render pada lebar asli kertas (${paper}mm) dan batasi aman
       const wrap = doc.querySelector(".receipt-wrap") as HTMLElement | null;
       if (wrap) {
         const measuredPx = Math.max(wrap.scrollHeight, wrap.getBoundingClientRect().height);
-        const measuredMm = Math.max(60, Math.ceil((measuredPx * 25.4) / 96) + 10);
+        const rawMeasuredMm = Math.ceil((measuredPx * 25.4) / 96) + 10;
+        const safeMm = Math.max(60, Math.min(estimatedMm + 40, rawMeasuredMm));
         const pageStyle = doc.getElementById("receipt-page-style");
         if (pageStyle) {
-          pageStyle.textContent = `@page { size: ${paper}mm ${measuredMm}mm; margin: 0mm !important; }`;
+          pageStyle.textContent = `@page { size: ${paper}mm ${safeMm}mm; margin: 0mm !important; }`;
         }
       }
       win.focus();
