@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
@@ -75,6 +75,13 @@ export default function RiwayatTransaksiPage() {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
   const [isSerialPrinting, setIsSerialPrinting] = useState(false);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("septy_paper");
+    if (saved === "58") setPaper(58);
+    if (saved === "80") setPaper(80);
+    if (saved === "104") setPaper(104);
+  }, []);
 
   const { data: storeInfo = {} as any } = useSWR("store_info_history", async () => {
     const { data } = await supabase
@@ -646,11 +653,11 @@ export default function RiwayatTransaksiPage() {
               <div className="flex items-center justify-between text-xs font-semibold pt-2 border-t">
                 <span className="text-gray-500">Ukuran Kertas:</span>
                 <div className="flex gap-1.5">
-                  {([58, 80] as const).map((w) => (
+                  {([58, 80, 104] as const).map((w) => (
                     <button
                       key={w}
                       type="button"
-                      onClick={() => setPaper(w)}
+                      onClick={() => { setPaper(w); localStorage.setItem("septy_paper", String(w)); }}
                       className={`px-3 py-1 rounded-md text-xs font-bold border transition-colors ${
                         paper === w
                           ? "bg-slate-900 text-white border-slate-900"

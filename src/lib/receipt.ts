@@ -35,65 +35,68 @@ const esc = (s: string) =>
 
 const rp = (n: number) => Number(n || 0).toLocaleString("id-ID");
 
-export function calculateReceiptHeightMm(d: ReceiptData): number {
-  let mm = 4; // Padding atas & bawah
+export function calculateReceiptHeightMm(d: ReceiptData, paper: PaperWidth = 58): number {
+  const charsPerNameLine = paper === 58 ? 20 : paper === 80 ? 32 : 42;
+  const charsPerMetaLine = paper === 58 ? 26 : paper === 80 ? 40 : 52;
+  const lineH = paper === 58 ? 4.6 : 5.0;
+  let mm = 8; // Padding atas & bawah
 
   // 1. Header toko
-  mm += 7; // Nama toko
-  if (d.address) mm += Math.max(1, Math.ceil((d.address.length || 0) / 26)) * 4.2;
-  if (d.phone) mm += 4.2;
-  if (d.branchName) mm += 4.2;
-  mm += 3; // Divider
+  mm += 7.5; // Nama toko
+  if (d.address) mm += Math.max(1, Math.ceil((d.address.length || 0) / charsPerMetaLine)) * lineH;
+  if (d.phone) mm += lineH;
+  if (d.branchName) mm += lineH;
+  mm += 3.5; // Divider
 
   // 2. Metadata transaksi
-  mm += 4.2; // No. Struk
-  mm += 4.2; // Tanggal
-  if (d.cashier) mm += 4.2;
-  if (d.customer) mm += 4.2;
-  if (d.paymentMethodLabel) mm += 4.2;
-  mm += 3; // Divider
+  mm += lineH * 2; // No. Struk + Tanggal
+  if (d.cashier) mm += lineH;
+  mm += lineH; // Pelanggan
+  mm += lineH; // Metode Bayar
+  mm += 3.5; // Divider
 
   // 3. Daftar barang
   for (const it of d.items || []) {
-    const lines = Math.max(1, Math.ceil((it.name?.length || 1) / 24));
-    mm += lines * 4.2;
-    mm += 4.2; // qty x price
-    mm += 1.5;
+    const lines = Math.max(1, Math.ceil((it.name?.length || 1) / charsPerNameLine));
+    mm += lines * lineH;
+    mm += lineH; // qty x price
+    mm += 2.0;
   }
-  mm += 3; // Divider
+  mm += 3.5; // Divider
 
   // 4. Subtotal, diskon member, diskon manual & total
-  mm += 4.2; // Subtotal
-  if ((d.memberDiscount || 0) > 0) mm += 4.2;
-  if (d.discount > 0) mm += 4.2;
-  mm += 6.0; // TOTAL
-  mm += 3; // Divider
+  mm += lineH; // Subtotal
+  if ((d.memberDiscount || 0) > 0) mm += lineH;
+  if (d.discount > 0) mm += lineH;
+  mm += 6.5; // TOTAL
+  mm += 3.5; // Divider
 
   // 5. Pembayaran, uang diterima, kembali & poin
   for (let i = 0; i < (d.payments?.length || 1); i++) {
-    mm += 4.2;
+    mm += lineH;
   }
-  if ((d.amountPaid || 0) > 0) mm += 4.2;
-  mm += 4.2; // Kembali
-  if ((d.pointsEarned || 0) > 0) mm += 4.2;
-  mm += 3; // Divider
+  mm += lineH; // Uang Diterima
+  mm += lineH; // Kembalian
+  if ((d.pointsEarned || 0) > 0) mm += lineH;
+  mm += 3.5; // Divider
 
   // 6. Footer & catatan
-  if (d.footer) mm += Math.max(1, Math.ceil((d.footer.length || 1) / 26)) * 4.2;
-  mm += 8.5; // Catatan tidak dapat ditukar
+  const footerText = d.footer || "Terima kasih telah berbelanja di Septy Softlens!";
+  mm += Math.max(1, Math.ceil(footerText.length / charsPerMetaLine)) * lineH;
+  mm += 10; // Catatan tidak dapat ditukar
 
-  // 7. Margin sobek pisau manual (tear-off margin)
-  mm += 10;
+  // 7. Margin sobek pisau manual + safety buffer agar TIDAK PERNAH pecah ke Halaman 2
+  mm += 16;
 
-  return Math.max(50, Math.ceil(mm));
+  return Math.max(70, Math.ceil(mm));
 }
 
 export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string {
-  // Kalibrasi ukuran cetak presisi:
-  // Kertas 58mm -> lebar head fisik 48mm.
-  const base = paper === 58 ? 10 : paper === 80 ? 12 : 13;
-  const printWidth = paper === 58 ? 48 : paper === 80 ? 72 : 94;
-  const heightMm = calculateReceiptHeightMm(d);
+  // Kalibrasi lebar area cetak fisik yang aman:
+  // Kertas 58mm memiliki lebar head cetak fisik 46-48mm; gunakan 44mm agar pas 100% di semua driver tanpa shrink/clipping.
+  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
+  const printWidth = paper === 58 ? 44 : paper === 80 ? 68 : 90;
+  const heightMm = calculateReceiptHeightMm(d, paper);
 
   const row = (l: string, r: string, bold = false) =>
     `<div class="row${bold ? " bold" : ""}"><span class="l">${l}</span><span class="r">${r}</span></div>`;
@@ -117,11 +120,13 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Struk ${esc(d.invoice)}</title>
-<style>
+<style id="receipt-page-style">
   @page {
     size: ${paper}mm ${heightMm}mm;
     margin: 0mm !important;
   }
+</style>
+<style>
   * {
     box-sizing: border-box !important;
     -webkit-print-color-adjust: exact !important;
@@ -133,44 +138,48 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
     background: #fff !important;
     color: #000 !important;
     width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
   }
   body {
-    font-family: Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
+    font-family: Tahoma, Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: ${base}px;
-    line-height: 1.3;
+    line-height: 1.38;
     word-break: break-word;
     overflow-wrap: break-word;
     text-align: left;
     color: #000 !important;
     background: #fff !important;
+    text-rendering: optimizeSpeed;
+    -webkit-font-smoothing: none;
   }
   .receipt-wrap {
     width: ${printWidth}mm;
-    max-width: ${printWidth}mm;
+    max-width: 100%;
     margin: 0 auto;
-    padding: 1.5mm 0.5mm 3mm 0.5mm;
+    padding: 1.5mm 0.5mm 5mm 0.5mm;
   }
   .center { text-align: center; }
-  .bold { font-weight: bold; }
+  .bold { font-weight: 700; }
   .title { 
-    font-size: ${base + 2}px; 
-    font-weight: bold; 
+    font-size: ${base + 3}px; 
+    font-weight: 700; 
     line-height: 1.25; 
     margin-bottom: 2px;
   }
   .muted { font-size: ${base - 1}px; color: #000 !important; }
   .divider { 
     border-top: 1px dashed #000; 
-    margin: 3px 0; 
+    margin: 4px 0; 
     width: 100%; 
   }
   .row { 
     display: flex; 
     justify-content: space-between; 
     align-items: flex-start;
-    gap: 2px; 
+    gap: 4px; 
     width: 100%;
-    margin-bottom: 1px;
+    margin-bottom: 1.5px;
   }
   .row .l { 
     flex: 1 1 auto; 
@@ -184,46 +193,36 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
     margin-left: auto;
   }
   .item { 
-    margin-bottom: 2px; 
-    page-break-inside: avoid !important; 
-    break-inside: avoid !important; 
+    margin-bottom: 3px; 
   }
   .item .name { 
-    font-weight: bold; 
-    line-height: 1.2;
+    font-weight: 700; 
+    line-height: 1.25;
     word-break: break-word; 
   }
   .total { 
-    font-size: ${base + 1.5}px; 
-    font-weight: bold; 
+    font-size: ${base + 2}px; 
+    font-weight: 700; 
     margin: 2px 0;
   }
   
   @media print {
-    @page {
-      size: ${paper}mm ${heightMm}mm;
-      margin: 0mm !important;
-    }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
       background: #fff !important;
       color: #000 !important;
-      width: ${paper}mm !important;
+      width: 100% !important;
     }
     .receipt-wrap {
       width: ${printWidth}mm !important;
-      max-width: ${printWidth}mm !important;
+      max-width: 100% !important;
       margin: 0 auto !important;
-      padding: 1mm 0.5mm 3mm 0.5mm !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-      page-break-after: avoid !important;
-      break-after: avoid !important;
+      padding: 1.5mm 0.5mm 5mm 0.5mm !important;
     }
-    .item, .row, .divider {
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
+    .item, .row {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
   }
 </style>
@@ -262,21 +261,24 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
 </html>`;
 }
 
+let isReceiptPrintLocked = false;
+let activeReceiptPrintTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
-  // 1. Jika preview struk di modal sedang aktif/terbuka, gunakan langsung iframe tersebut.
-  // Ini 100% instan dan tidak akan pernah diblokir Chrome karena langsung dari gesture klik user!
-  const previewFrame = document.getElementById("preview-receipt-iframe") as HTMLIFrameElement;
-  if (previewFrame && previewFrame.contentWindow) {
-    try {
-      previewFrame.contentWindow.focus();
-      previewFrame.contentWindow.print();
-      return;
-    } catch (e) {
-      console.warn("Direct preview print failed, fallback to helper frame:", e);
-    }
+  // Guard keras agar tidak pernah memicu print bertumpuk / berulang-ulang terus menerus
+  if (isReceiptPrintLocked) return;
+  isReceiptPrintLocked = true;
+
+  if (activeReceiptPrintTimer) {
+    clearTimeout(activeReceiptPrintTimer);
+    activeReceiptPrintTimer = null;
   }
 
-  // 2. Helper iframe untuk auto-print (di-posisikan 1x1px di pojok kanan bawah, in-viewport agar tidak diblokir Chrome)
+  const releaseLock = () => {
+    isReceiptPrintLocked = false;
+  };
+
+  // Selalu gunakan iframe cetak terisolasi (BUKAN #preview-receipt-iframe dalam modal yang terbatasi tinggi 350px)
   let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
   if (iframe) {
     try { iframe.remove(); } catch (e) {}
@@ -285,32 +287,59 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
   iframe = document.createElement("iframe");
   iframe.id = "thermal-print-iframe";
   iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.bottom = "0";
-  iframe.style.width = "1px";
-  iframe.style.height = "1px";
+  iframe.style.left = "-9999px";
+  iframe.style.top = "0";
+  iframe.style.width = `${paper}mm`;
+  iframe.style.height = "100mm";
   iframe.style.border = "none";
   iframe.style.margin = "0";
   iframe.style.padding = "0";
-  iframe.style.zIndex = "-1";
+  iframe.style.visibility = "hidden";
   document.body.appendChild(iframe);
 
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  const win = iframe.contentWindow;
+  const doc = win?.document;
+  if (!win || !doc) {
+    releaseLock();
+    return;
+  }
+
   doc.open();
   doc.write(buildReceiptHtml(d, paper));
   doc.close();
 
-  const doPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch (e) {
-      console.error("Print error:", e);
-    }
+  const cleanupFrame = () => {
+    releaseLock();
+    setTimeout(() => {
+      try { iframe.remove(); } catch (e) {}
+    }, 500);
   };
 
-  setTimeout(doPrint, 100);
+  win.addEventListener("afterprint", cleanupFrame, { once: true });
+
+  activeReceiptPrintTimer = setTimeout(() => {
+    activeReceiptPrintTimer = null;
+    try {
+      // Ukur tinggi aktual struk yang ter-render di DOM agar pas tepat 1 halaman (tidak terpotong & tidak meluber ke halaman 2)
+      const wrap = doc.querySelector(".receipt-wrap") as HTMLElement | null;
+      if (wrap) {
+        const measuredPx = Math.max(wrap.scrollHeight, wrap.getBoundingClientRect().height);
+        const measuredMm = Math.max(60, Math.ceil((measuredPx * 25.4) / 96) + 10);
+        const pageStyle = doc.getElementById("receipt-page-style");
+        if (pageStyle) {
+          pageStyle.textContent = `@page { size: ${paper}mm ${measuredMm}mm; margin: 0mm !important; }`;
+        }
+      }
+      win.focus();
+      win.print();
+    } catch (e) {
+      console.error("Print error:", e);
+      releaseLock();
+    } finally {
+      // Fallback lepas lock bila browser kiosk tidak mengirim event afterprint
+      setTimeout(releaseLock, 2500);
+    }
+  }, 150);
 }
 
 // ==============================================================================
@@ -756,6 +785,55 @@ export function isWebBluetoothSupported(): boolean {
   return typeof navigator !== "undefined" && "bluetooth" in navigator;
 }
 
+function sanitizeEscPosText(input: string): string {
+  return String(input ?? "")
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u00D7/g, "x")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function wrapEscPosLines(text: string, width: number): string[] {
+  const clean = sanitizeEscPosText(text);
+  if (!clean) return [];
+  if (clean.length <= width) return [clean];
+  const words = clean.split(" ");
+  const lines: string[] = [];
+  let current = "";
+  for (const w of words) {
+    if (!current) {
+      if (w.length <= width) {
+        current = w;
+      } else {
+        for (let i = 0; i < w.length; i += width) {
+          const part = w.slice(i, i + width);
+          if (part.length === width) lines.push(part);
+          else current = part;
+        }
+      }
+    } else if (current.length + 1 + w.length <= width) {
+      current += " " + w;
+    } else {
+      lines.push(current);
+      if (w.length <= width) {
+        current = w;
+      } else {
+        current = "";
+        for (let i = 0; i < w.length; i += width) {
+          const part = w.slice(i, i + width);
+          if (part.length === width) lines.push(part);
+          else current = part;
+        }
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
 /**
  * Format receipt data menjadi ESC/POS bytes 32 kolom untuk printer thermal 58mm RPP02N.
  * PENTING: Printer 58mm portabel RPP02N TIDAK memiliki auto-cutter.
@@ -768,38 +846,47 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
   const rp = (n: number) => Number(n || 0).toLocaleString("id-ID");
 
   function row(left: string, right: string): string {
-    left = String(left || "");
-    right = String(right || "");
+    left = sanitizeEscPosText(left);
+    right = sanitizeEscPosText(right);
     const space = width - left.length - right.length;
     if (space >= 1) {
       return left + " ".repeat(space) + right + "\n";
     }
-    return left + "\n" + " ".repeat(Math.max(0, width - right.length)) + right + "\n";
+    const maxLeft = Math.max(0, width - right.length - 1);
+    if (left.length > width) {
+      const wrapped = wrapEscPosLines(left, width);
+      const last = wrapped[wrapped.length - 1] || "";
+      if (last.length + 1 + right.length <= width) {
+        return wrapped.slice(0, -1).join("\n") + (wrapped.length > 1 ? "\n" : "") + last + " ".repeat(width - last.length - right.length) + right + "\n";
+      }
+      return wrapped.join("\n") + "\n" + " ".repeat(Math.max(0, width - right.length)) + right + "\n";
+    }
+    return left.slice(0, maxLeft ? left.length : width) + "\n" + " ".repeat(Math.max(0, width - right.length)) + right + "\n";
   }
 
   function center(text: string): string {
-    text = String(text || "").trim();
-    if (text.length >= width) return text + "\n";
-    const pad = Math.floor((width - text.length) / 2);
-    return " ".repeat(pad) + text + "\n";
+    return wrapEscPosLines(text, width)
+      .map((line) => {
+        const pad = Math.floor((width - line.length) / 2);
+        return " ".repeat(Math.max(0, pad)) + line;
+      })
+      .join("\n") + "\n";
   }
 
   const ESC = "\x1b";
   const GS = "\x1d";
 
   let buf = "";
-  // 1. Inisialisasi printer ESC @
+  // 1. Inisialisasi printer ESC @ dan pastikan mode standar aktif (non-Kanji, line spacing 1/6")
   buf += ESC + "@";
-  // Set character code table ke PC437 (Standar)
   buf += ESC + "t\x00";
-  // Reset line spacing ke standar 1/6 inci
   buf += ESC + "2";
 
   // 2. Header Toko
   buf += ESC + "a\x01"; // Align Center
   buf += ESC + "E\x01"; // Bold On
-  buf += GS + "!\x11"; // Double Height & Width
-  buf += (d.storeName || "Septy Softlens") + "\n";
+  buf += GS + "!\x01"; // Double Height (lebih proporsional & tidak meluber di 58mm)
+  buf += sanitizeEscPosText(d.storeName || "Septy Softlens") + "\n";
   buf += GS + "!\x00"; // Normal size
   buf += ESC + "E\x00"; // Bold Off
 
@@ -820,7 +907,8 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
 
   // 4. Daftar Barang
   for (const it of d.items || []) {
-    buf += (it.name || "Produk") + "\n";
+    const nameLines = wrapEscPosLines(it.name || "Produk", width);
+    buf += (nameLines.length > 0 ? nameLines.join("\n") : "Produk") + "\n";
     buf += row(" " + it.qty + " x " + rp(it.price), rp(it.qty * it.price));
   }
   buf += divider;
@@ -850,18 +938,25 @@ export function buildReceiptEscPos(d: ReceiptData, paper: PaperWidth = 58): Uint
 
   // 6. Footer Struk
   buf += ESC + "a\x01"; // Align Center
-  buf += (d.footer || "Terima kasih telah berbelanja di Septy Softlens!") + "\n";
-  buf += "Barang yang sudah dibeli tidak\ndapat ditukar/dikembalikan.\n";
+  buf += center(d.footer || "Terima kasih telah berbelanja di Septy Softlens!");
+  buf += center("Barang yang sudah dibeli tidak dapat ditukar/dikembalikan.");
 
-  // 7. Feed 3-4 baris kertas agar melewati pisau sobek manual, lalu reset printer
+  // 7. Feed 4 baris kertas agar melewati pisau sobek manual, tanpa GS V, lalu reset font
+  buf += ESC + "a\x00";
   buf += "\n\n\n\n";
   buf += ESC + "@";
 
-  return new TextEncoder().encode(buf);
+  const bytes = new Uint8Array(buf.length);
+  for (let i = 0; i < buf.length; i++) {
+    bytes[i] = buf.charCodeAt(i) & 0xff;
+  }
+  return bytes;
 }
 
 let cachedBtDevice: any = null;
 let cachedBtCharacteristic: any = null;
+let isBtPrintLocked = false;
+let isSerialPrintLocked = false;
 
 async function getOrConnectBtCharacteristic(): Promise<any> {
   const nav = (typeof navigator !== "undefined" ? navigator : null) as any;
@@ -881,6 +976,9 @@ async function getOrConnectBtCharacteristic(): Promise<any> {
       optionalServices: COMMON_PRINTER_SERVICES,
     });
     cachedBtDevice = device;
+    device.addEventListener?.("gattserverdisconnected", () => {
+      cachedBtCharacteristic = null;
+    });
   }
 
   const server = await device.gatt.connect();
@@ -929,26 +1027,34 @@ async function getOrConnectBtCharacteristic(): Promise<any> {
 
 /**
  * Mencetak struk thermal langsung ke printer PUTIANPOS RPP02N via Web Bluetooth.
- * Menggunakan chunk size 20 bytes (BLE MTU standard) dan jeda 20ms agar buffer printer tidak overflow.
+ * Menggunakan chunk size 20 bytes + ACK/pacing terukur agar buffer printer tidak overflow atau tumpang tindih baris.
  */
 export async function printReceiptViaBluetooth(
   d: ReceiptData,
   paper: PaperWidth = 58
 ): Promise<{ success: boolean; message: string }> {
+  if (isBtPrintLocked) {
+    return { success: false, message: "Proses cetak Bluetooth sebelumnya masih berjalan." };
+  }
+  isBtPrintLocked = true;
   try {
     const char = await getOrConnectBtCharacteristic();
     const data = buildReceiptEscPos(d, paper);
 
-    // Kirim data dalam potongan chunk 20-byte (BLE ATT standard payload) dengan jeda 20ms
     const CHUNK_SIZE = 20;
+    const useAck = Boolean(char.properties?.write && char.writeValueWithResponse);
     for (let offset = 0; offset < data.length; offset += CHUNK_SIZE) {
       const chunk = data.slice(offset, offset + CHUNK_SIZE);
-      if (char.writeValueWithoutResponse) {
+      if (useAck) {
+        await char.writeValueWithResponse(chunk);
+        await new Promise((r) => setTimeout(r, 18));
+      } else if (char.writeValueWithoutResponse) {
         await char.writeValueWithoutResponse(chunk);
+        await new Promise((r) => setTimeout(r, 38));
       } else {
         await char.writeValue(chunk);
+        await new Promise((r) => setTimeout(r, 30));
       }
-      await new Promise((r) => setTimeout(r, 20));
     }
 
     return { success: true, message: "Struk berhasil dicetak ke Printer Bluetooth!" };
@@ -958,6 +1064,8 @@ export async function printReceiptViaBluetooth(
     }
     cachedBtCharacteristic = null;
     return { success: false, message: err.message || "Gagal mencetak struk ke printer Bluetooth." };
+  } finally {
+    isBtPrintLocked = false;
   }
 }
 
@@ -987,13 +1095,15 @@ export async function printTestReceiptBluetooth(): Promise<{ success: boolean; m
 
 /**
  * Mencetak struk thermal langsung ke printer USB thermal via Web Serial API (Chrome / Edge di Windows / Mac).
- * Mengirim byte perintah ESC/POS langsung lewat kabel USB tanpa melewati jendela dialog cetak Chrome
- * dan bebas dari masalah ukuran kertas 3.276 mm di komputer baru.
+ * Menggunakan chunk pacing + cleanup port di blok finally agar buffer tidak tumpang tindih atau port terkunci.
  */
 export async function printReceiptViaWebSerial(
   d: ReceiptData,
   paper: PaperWidth = 58
 ): Promise<{ success: boolean; message: string }> {
+  if (isSerialPrintLocked) {
+    return { success: false, message: "Proses cetak USB Direct sebelumnya masih berjalan." };
+  }
   const nav = typeof navigator !== "undefined" ? (navigator as any) : null;
   if (!nav || !nav.serial) {
     return {
@@ -1002,14 +1112,28 @@ export async function printReceiptViaWebSerial(
     };
   }
 
+  isSerialPrintLocked = true;
+  let port: any = null;
+  let writer: any = null;
+  let openedHere = false;
+
   try {
-    const port = await nav.serial.requestPort();
-    await port.open({ baudRate: 9600 });
-    const writer = port.writable.getWriter();
+    const existingPorts = typeof nav.serial.getPorts === "function" ? await nav.serial.getPorts() : [];
+    port = existingPorts && existingPorts.length === 1 ? existingPorts[0] : await nav.serial.requestPort();
+
+    if (!port.readable && !port.writable) {
+      await port.open({ baudRate: 9600 });
+      openedHere = true;
+    }
+
+    writer = port.writable.getWriter();
     const data = buildReceiptEscPos(d, paper);
-    await writer.write(data);
-    writer.releaseLock();
-    await port.close();
+    const CHUNK_SIZE = 48;
+    for (let offset = 0; offset < data.length; offset += CHUNK_SIZE) {
+      await writer.write(data.slice(offset, offset + CHUNK_SIZE));
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 250));
 
     return { success: true, message: "Struk berhasil dicetak langsung via USB Serial!" };
   } catch (err: any) {
@@ -1017,5 +1141,11 @@ export async function printReceiptViaWebSerial(
       return { success: false, message: "Pemilihan perangkat USB dibatalkan." };
     }
     return { success: false, message: err.message || "Gagal mencetak via USB Serial." };
+  } finally {
+    try { writer?.releaseLock?.(); } catch {}
+    if (openedHere && port) {
+      try { await port.close(); } catch {}
+    }
+    isSerialPrintLocked = false;
   }
 }
