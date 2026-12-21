@@ -91,13 +91,7 @@ export function calculateReceiptHeightMm(d: ReceiptData, paper: PaperWidth = 58)
   return Math.max(70, Math.ceil(mm));
 }
 
-export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string {
-  // Kalibrasi lebar area cetak fisik yang aman:
-  // Kertas 58mm memiliki lebar head cetak fisik 46-48mm; gunakan 44mm agar pas 100% di semua driver tanpa shrink/clipping.
-  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
-  const printWidth = paper === 58 ? 44 : paper === 80 ? 68 : 90;
-  const heightMm = calculateReceiptHeightMm(d, paper);
-
+function renderReceiptBodyHtml(d: ReceiptData): string {
   const row = (l: string, r: string, bold = false) =>
     `<div class="row${bold ? " bold" : ""}"><span class="l">${l}</span><span class="r">${r}</span></div>`;
 
@@ -113,6 +107,84 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
       </div>`
     )
     .join("");
+
+  return `<div class="receipt-wrap">
+  <div class="center title">${esc(d.storeName)}</div>
+  ${d.address ? `<div class="center muted">${esc(d.address)}</div>` : ""}
+  ${d.phone ? `<div class="center muted">Telp/WA: ${esc(d.phone)}</div>` : ""}
+  ${d.branchName ? `<div class="center muted">Cabang: ${esc(d.branchName)}</div>` : ""}
+  <div class="divider"></div>
+  <div class="muted">
+    ${row("No. Struk", esc(d.invoice))}
+    ${row("Tanggal", esc(d.date))}
+    ${d.cashier ? row("Kasir", esc(d.cashier)) : ""}
+    ${row("Pelanggan", esc(d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum"))}
+    ${row("Metode Bayar", esc(d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join(" + ") || "Tunai"))}
+  </div>
+  <div class="divider"></div>
+  ${items}
+  <div class="divider"></div>
+  ${row("Subtotal", rp(d.subtotal))}
+  ${(d.memberDiscount || 0) > 0 ? row(`Potongan Member${d.customerLevel ? ` (${esc(d.customerLevel)})` : ""}`, `- ${rp(d.memberDiscount || 0)}`) : ""}
+  ${d.discount > 0 ? row("Diskon Manual", `- ${rp(d.discount)}`) : ""}
+  <div class="total">${row("TOTAL", rp(d.total), true)}</div>
+  <div class="divider"></div>
+  ${(d.payments || []).map((p) => row(esc(p.label), rp(p.amount))).join("")}
+  ${row("Uang Diterima", rp(d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0)))}
+  ${row("Kembalian", rp(d.change), true)}
+  ${(d.pointsEarned || 0) > 0 ? row("Poin Didapat", `+${d.pointsEarned} Poin`, true) : ""}
+  <div class="divider"></div>
+  <div class="center muted">${esc(d.footer || "Terima kasih telah berbelanja di Septy Softlens!")}</div>
+  <div class="center muted" style="margin-top:2px">Barang yang sudah dibeli tidak dapat ditukar/dikembalikan.</div>
+</div>`;
+}
+
+function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix = ""): string {
+  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
+  const printWidth = paper === 58 ? 44 : paper === 80 ? 68 : 90;
+  const p = scopePrefix ? `${scopePrefix} ` : "";
+
+  return `
+  ${p}.receipt-wrap {
+    width: ${printWidth}mm;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 1.5mm 0.5mm 4mm 0.5mm;
+    font-family: Tahoma, Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+    font-size: ${base}px;
+    line-height: 1.38;
+    word-break: break-word;
+    overflow-wrap: break-word;
+    text-align: left;
+    color: #000 !important;
+    background: #fff !important;
+  }
+  ${p}.receipt-wrap * {
+    font-family: Tahoma, Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+    color: #000 !important;
+    box-sizing: border-box !important;
+  }
+  ${p}.center { text-align: center; }
+  ${p}.bold { font-weight: 700; }
+  ${p}.title { font-size: ${base + 3}px; font-weight: 700; line-height: 1.25; margin-bottom: 2px; }
+  ${p}.muted { font-size: ${base - 1}px; color: #000 !important; }
+  ${p}.divider { border-top: 1px dashed #000; margin: 4px 0; width: 100%; height: 0; }
+  ${p}.row { display: flex; justify-content: space-between; align-items: flex-start; gap: 4px; width: 100%; margin-bottom: 1.5px; }
+  ${p}.row .l { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+  ${p}.row .r { flex: 0 0 auto; text-align: right; white-space: nowrap; margin-left: auto; }
+  ${p}.item { margin-bottom: 3px; break-inside: avoid; page-break-inside: avoid; }
+  ${p}.item .name { font-weight: 700; line-height: 1.25; word-break: break-word; }
+  ${p}.total { font-size: ${base + 2}px; font-weight: 700; margin: 2px 0; }
+  @page {
+    ${scopePrefix ? "size: auto;" : `size: ${paper}mm ${heightMm}mm;`}
+    margin: 0mm !important;
+  }`;
+}
+
+export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string {
+  const heightMm = calculateReceiptHeightMm(d, paper);
+  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
+  const printWidth = paper === 58 ? 44 : paper === 80 ? 68 : 90;
 
   return `<!doctype html>
 <html>
@@ -145,68 +217,12 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
     font-family: Tahoma, Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: ${base}px;
     line-height: 1.38;
-    word-break: break-word;
-    overflow-wrap: break-word;
-    text-align: left;
     color: #000 !important;
     background: #fff !important;
     text-rendering: optimizeSpeed;
     -webkit-font-smoothing: none;
   }
-  .receipt-wrap {
-    width: ${printWidth}mm;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: 1.5mm 0.5mm 5mm 0.5mm;
-  }
-  .center { text-align: center; }
-  .bold { font-weight: 700; }
-  .title { 
-    font-size: ${base + 3}px; 
-    font-weight: 700; 
-    line-height: 1.25; 
-    margin-bottom: 2px;
-  }
-  .muted { font-size: ${base - 1}px; color: #000 !important; }
-  .divider { 
-    border-top: 1px dashed #000; 
-    margin: 4px 0; 
-    width: 100%; 
-  }
-  .row { 
-    display: flex; 
-    justify-content: space-between; 
-    align-items: flex-start;
-    gap: 4px; 
-    width: 100%;
-    margin-bottom: 1.5px;
-  }
-  .row .l { 
-    flex: 1 1 auto; 
-    min-width: 0; 
-    word-break: break-word; 
-  }
-  .row .r { 
-    flex: 0 0 auto; 
-    text-align: right; 
-    white-space: nowrap; 
-    margin-left: auto;
-  }
-  .item { 
-    margin-bottom: 3px; 
-  }
-  .item .name { 
-    font-weight: 700; 
-    line-height: 1.25;
-    word-break: break-word; 
-  }
-  .total { 
-    font-size: ${base + 2}px; 
-    font-weight: 700; 
-    margin: 2px 0;
-  }
-  
-  /* Pastikan isi iframe selalu terlihat penuh saat dialog print terbuka */
+  ${buildReceiptScopedCss(paper, heightMm, "")}
   @media print {
     html, body {
       visibility: visible !important;
@@ -223,130 +239,113 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
       margin: 0 auto !important;
       padding: 1.5mm 0.5mm 4mm 0.5mm !important;
     }
-    .item, .row {
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
   }
 </style>
 </head>
 <body>
-<div class="receipt-wrap">
-  <div class="center title">${esc(d.storeName)}</div>
-  ${d.address ? `<div class="center muted">${esc(d.address)}</div>` : ""}
-  ${d.phone ? `<div class="center muted">Telp/WA: ${esc(d.phone)}</div>` : ""}
-  ${d.branchName ? `<div class="center muted">Cabang: ${esc(d.branchName)}</div>` : ""}
-  <div class="divider"></div>
-  <div class="muted">
-    ${row("No. Struk", esc(d.invoice))}
-    ${row("Tanggal", esc(d.date))}
-    ${d.cashier ? row("Kasir", esc(d.cashier)) : ""}
-    ${row("Pelanggan", esc(d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum"))}
-    ${row("Metode Bayar", esc(d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join(" + ") || "Tunai"))}
-  </div>
-  <div class="divider"></div>
-  ${items}
-  <div class="divider"></div>
-  ${row("Subtotal", rp(d.subtotal))}
-  ${(d.memberDiscount || 0) > 0 ? row(`Potongan Member${d.customerLevel ? ` (${esc(d.customerLevel)})` : ""}`, `- ${rp(d.memberDiscount || 0)}`) : ""}
-  ${d.discount > 0 ? row("Diskon Manual", `- ${rp(d.discount)}`) : ""}
-  <div class="total">${row("TOTAL", rp(d.total), true)}</div>
-  <div class="divider"></div>
-  ${(d.payments || []).map((p) => row(esc(p.label), rp(p.amount))).join("")}
-  ${row("Uang Diterima", rp(d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0)))}
-  ${row("Kembalian", rp(d.change), true)}
-  ${(d.pointsEarned || 0) > 0 ? row("Poin Didapat", `+${d.pointsEarned} Poin`, true) : ""}
-  <div class="divider"></div>
-  <div class="center muted">${esc(d.footer || "Terima kasih telah berbelanja di Septy Softlens!")}</div>
-  <div class="center muted" style="margin-top:2px">Barang yang sudah dibeli tidak dapat ditukar/dikembalikan.</div>
-</div>
+${renderReceiptBodyHtml(d)}
 </body>
 </html>`;
 }
 
 let isReceiptPrintLocked = false;
-let activeReceiptPrintTimer: ReturnType<typeof setTimeout> | null = null;
+let activeReceiptCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+function mountTopLevelPrintPortal(portalCss: string, bodyHtml: string, onCleanup: () => void) {
+  const prevPortal = document.getElementById("septy-print-portal");
+  if (prevPortal) prevPortal.remove();
+  const prevStyle = document.getElementById("septy-print-style");
+  if (prevStyle) prevStyle.remove();
+
+  const style = document.createElement("style");
+  style.id = "septy-print-style";
+  style.textContent = `
+    @media screen {
+      #septy-print-portal { display: none !important; }
+    }
+    @media print {
+      html, body {
+        visibility: visible !important;
+        opacity: 1 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        max-width: none !important;
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        position: static !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
+      body > *:not(#septy-print-portal) {
+        display: none !important;
+      }
+      #septy-print-portal {
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        position: static !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
+      ${portalCss}
+    }
+  `;
+
+  const portal = document.createElement("div");
+  portal.id = "septy-print-portal";
+  portal.innerHTML = bodyHtml;
+
+  document.head.appendChild(style);
+  document.body.appendChild(portal);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (activeReceiptCleanupTimer) {
+      clearTimeout(activeReceiptCleanupTimer);
+      activeReceiptCleanupTimer = null;
+    }
+    try { portal.remove(); } catch {}
+    try { style.remove(); } catch {}
+    onCleanup();
+  };
+
+  window.addEventListener("afterprint", cleanup, { once: true });
+  activeReceiptCleanupTimer = setTimeout(cleanup, 30000);
+
+  return cleanup;
+}
 
 export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
   // Guard keras agar tidak pernah memicu print bertumpuk / berulang-ulang terus menerus
   if (isReceiptPrintLocked) return;
   isReceiptPrintLocked = true;
 
-  if (activeReceiptPrintTimer) {
-    clearTimeout(activeReceiptPrintTimer);
-    activeReceiptPrintTimer = null;
+  const heightMm = calculateReceiptHeightMm(d, paper);
+  const cleanup = mountTopLevelPrintPortal(
+    buildReceiptScopedCss(paper, heightMm, "#septy-print-portal"),
+    renderReceiptBodyHtml(d),
+    () => { isReceiptPrintLocked = false; }
+  );
+
+  try {
+    // Panggil window.print() secara sinkron pada window utama via #septy-print-portal
+    // Bebas dari bug iframe kosong Edge, modal overflow, & kehilangan user-gesture.
+    window.focus();
+    window.print();
+  } catch (e) {
+    console.error("Print error:", e);
+    cleanup();
+  } finally {
+    // Izinkan tombol diklik lagi setelah 2.5s bila user menutup / kiosk print tidak memicu afterprint
+    setTimeout(() => { isReceiptPrintLocked = false; }, 2500);
   }
-
-  const releaseLock = () => {
-    isReceiptPrintLocked = false;
-  };
-
-  /* Jangan pakai visibility:hidden atau left:-9999px karena browser Edge/Chrome mencetak halaman BLANK. */
-  /* Cukup 1px x 1px di pojok kanan bawah agar compositor print tetap me-render isi struk penuh. */
-  let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
-  if (iframe) {
-    try { iframe.remove(); } catch (e) {}
-  }
-
-  iframe = document.createElement("iframe");
-  iframe.id = "thermal-print-iframe";
-  iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.bottom = "0";
-  iframe.style.width = `${paper}mm`;
-  iframe.style.height = "10mm";
-  iframe.style.border = "none";
-  iframe.style.margin = "0";
-  iframe.style.padding = "0";
-  iframe.style.pointerEvents = "none";
-  iframe.style.zIndex = "-1";
-  document.body.appendChild(iframe);
-
-  const win = iframe.contentWindow;
-  const doc = win?.document;
-  if (!win || !doc) {
-    releaseLock();
-    return;
-  }
-
-  const estimatedMm = calculateReceiptHeightMm(d, paper);
-  doc.open();
-  doc.write(buildReceiptHtml(d, paper));
-  doc.close();
-
-  const cleanupFrame = () => {
-    releaseLock();
-    setTimeout(() => {
-      try { iframe.remove(); } catch (e) {}
-    }, 500);
-  };
-
-  win.addEventListener("afterprint", cleanupFrame, { once: true });
-
-  activeReceiptPrintTimer = setTimeout(() => {
-    activeReceiptPrintTimer = null;
-    try {
-      // Ukur tinggi aktual struk yang ter-render pada lebar asli kertas (${paper}mm) dan batasi aman
-      const wrap = doc.querySelector(".receipt-wrap") as HTMLElement | null;
-      if (wrap) {
-        const measuredPx = Math.max(wrap.scrollHeight, wrap.getBoundingClientRect().height);
-        const rawMeasuredMm = Math.ceil((measuredPx * 25.4) / 96) + 10;
-        const safeMm = Math.max(60, Math.min(estimatedMm + 40, rawMeasuredMm));
-        const pageStyle = doc.getElementById("receipt-page-style");
-        if (pageStyle) {
-          pageStyle.textContent = `@page { size: ${paper}mm ${safeMm}mm; margin: 0mm !important; }`;
-        }
-      }
-      win.focus();
-      win.print();
-    } catch (e) {
-      console.error("Print error:", e);
-      releaseLock();
-    } finally {
-      // Fallback lepas lock bila browser kiosk tidak mengirim event afterprint
-      setTimeout(releaseLock, 2500);
-    }
-  }, 150);
 }
 
 // ==============================================================================
@@ -736,41 +735,35 @@ export function buildProductLabelHtml(data: ProductLabelData, svgBarcodeHtml: st
 </html>`;
 }
 
+let isLabelPrintLocked = false;
+
 export function printProductLabel(data: ProductLabelData, svgBarcodeHtml: string) {
-  let iframe = document.getElementById("thermal-label-iframe") as HTMLIFrameElement;
-  if (iframe) {
-    try { iframe.remove(); } catch (e) {}
+  if (isLabelPrintLocked) return;
+  isLabelPrintLocked = true;
+
+  const labelHtml = buildProductLabelHtml(data, svgBarcodeHtml);
+  const parsed = new DOMParser().parseFromString(labelHtml, "text/html");
+  const styles = Array.from(parsed.querySelectorAll("style"))
+    .map((s) => s.textContent || "")
+    .join("\n")
+    .replace(/\bhtml,\s*body\s*\{[^}]*\}/g, "");
+  const bodyContent = parsed.body?.innerHTML || "";
+
+  const cleanup = mountTopLevelPrintPortal(styles, bodyContent, () => {
+    isLabelPrintLocked = false;
+  });
+
+  try {
+    window.focus();
+    window.print();
+  } catch (e) {
+    console.error("Label print error:", e);
+    cleanup();
+  } finally {
+    setTimeout(() => {
+      isLabelPrintLocked = false;
+    }, 2500);
   }
-
-  iframe = document.createElement("iframe");
-  iframe.id = "thermal-label-iframe";
-  iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.bottom = "0";
-  iframe.style.width = "1px";
-  iframe.style.height = "1px";
-  iframe.style.border = "none";
-  iframe.style.margin = "0";
-  iframe.style.padding = "0";
-  iframe.style.zIndex = "-1";
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return;
-  doc.open();
-  doc.write(buildProductLabelHtml(data, svgBarcodeHtml));
-  doc.close();
-
-  const doPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch (e) {
-      console.error("Label print error:", e);
-    }
-  };
-
-  setTimeout(doPrint, 100);
 }
 
 // ==============================================================================
