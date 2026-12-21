@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp } from "lucide-react";
+import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp, Download } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -14,7 +14,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import useSWR from "swr";
-import { printReceipt, printReceiptViaBluetooth, printReceiptViaWebSerial, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { checkWindowsPrintBridge, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
 
 type SaleTransaction = {
   id: string;
@@ -75,6 +75,7 @@ export default function RiwayatTransaksiPage() {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
   const [isSerialPrinting, setIsSerialPrinting] = useState(false);
+  const [bridgePrinter, setBridgePrinter] = useState<string | null>(null);
 
   useEffect(() => {
     const saved = localStorage.getItem("septy_paper");
@@ -82,6 +83,15 @@ export default function RiwayatTransaksiPage() {
     if (saved === "80") setPaper(80);
     if (saved === "104") setPaper(104);
   }, []);
+
+  useEffect(() => {
+    if (!selectedTrx) return;
+    let alive = true;
+    checkWindowsPrintBridge().then((s) => {
+      if (alive) setBridgePrinter(s.active ? s.printer || "USB Thermal" : null);
+    });
+    return () => { alive = false; };
+  }, [selectedTrx]);
 
   const { data: storeInfo = {} as any } = useSWR("store_info_history", async () => {
     const { data } = await supabase
@@ -227,8 +237,11 @@ export default function RiwayatTransaksiPage() {
     if (isSerialPrinting) return;
     setIsSerialPrinting(true);
     try {
-      const res = await printReceiptViaWebSerial(toReceiptData(trx), paper);
-      if (!res.success) {
+      const res = await printReceiptSmartUsb(toReceiptData(trx), paper);
+      if (res.usedBridge && res.success) {
+        const s = await checkWindowsPrintBridge();
+        if (s.active) setBridgePrinter(s.printer || "USB Thermal");
+      } else if (!res.success) {
         alert(res.message);
       }
     } catch (e: any) {
@@ -671,10 +684,27 @@ export default function RiwayatTransaksiPage() {
               </div>
 
               {/* Tips Cetak Rapi 58mm */}
-              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
-                <p className="font-bold">💡 Agar Struk 58mm Rapi &amp; Tidak Bertumpuk:</p>
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="font-bold">💡 Struk Rapi Tanpa Putus-Putus (Printer USB):</p>
+                  {bridgePrinter ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      ● USB Raw Aktif: {bridgePrinter}
+                    </span>
+                  ) : (
+                    <a
+                      href="/Septy-Print-USB.bat"
+                      download="Septy-Print-USB.bat"
+                      className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <Download className="h-3 w-3" /> Unduh Bridge Print USB (.bat)
+                    </a>
+                  )}
+                </div>
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
-                  Gunakan kertas baru &amp; klik <strong>1. Bluetooth</strong> atau <strong>2. USB / COM Direct</strong> (ESC/POS native, paling bersih). Jika memakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Scale: 100</strong>, <strong>Margins: None</strong>, dan matikan <em>Enable bidirectional support</em> di Windows Printer Properties.
+                  {bridgePrinter
+                    ? <>Bridge aktif! Klik <strong>2. USB / COM Direct</strong> untuk cetak ESC/POS murni langsung ke printer tanpa putus-putus.</>
+                    : <>Agar printer USB Windows mencetak teks ESC/POS standar tanpa putus-putus, unduh &amp; jalankan <strong>Bridge Print USB (.bat)</strong> sekali lalu cetak pakai <strong>2. USB / COM Direct</strong>.</>}
                 </p>
               </div>
 

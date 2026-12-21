@@ -137,7 +137,7 @@ function renderReceiptBodyHtml(d: ReceiptData): string {
 }
 
 function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix = ""): string {
-  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
+  const base = paper === 58 ? 10.5 : paper === 80 ? 11.5 : 12.5;
   const printWidth = paper === 58 ? 42 : paper === 80 ? 68 : 90;
   const p = scopePrefix ? `${scopePrefix} ` : "";
 
@@ -147,10 +147,10 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
     max-width: 100%;
     margin: 0 auto;
     padding: 1mm 0.5mm 4mm 0.5mm;
-    font-family: Arial, "Segoe UI", Tahoma, sans-serif !important;
+    font-family: "Consolas", "Lucida Console", "Courier New", monospace !important;
     font-size: ${base}px;
-    font-weight: 500;
-    line-height: 1.4;
+    font-weight: 600;
+    line-height: 1.42;
     word-break: break-word;
     overflow-wrap: break-word;
     text-align: left;
@@ -160,25 +160,25 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
     text-rendering: optimizeSpeed;
   }
   ${p}.receipt-wrap * {
-    font-family: Arial, "Segoe UI", Tahoma, sans-serif !important;
+    font-family: "Consolas", "Lucida Console", "Courier New", monospace !important;
     color: #000 !important;
     box-sizing: border-box !important;
     font-variant-numeric: tabular-nums;
   }
   ${p}.center { text-align: center; }
-  ${p}.bold { font-weight: 600; }
-  ${p}.title { font-size: ${base + 3}px; font-weight: 700; line-height: 1.28; margin-bottom: 2px; letter-spacing: 0.1px; }
-  ${p}.muted { font-size: ${base - 1}px; font-weight: 500; color: #000 !important; line-height: 1.35; }
-  ${p}.meta { font-size: ${base - 0.5}px; font-weight: 500; }
-  ${p}.divider { border-top: 1px dashed #000; margin: 4.5px 0; width: 100%; height: 0; }
+  ${p}.bold { font-weight: 700; }
+  ${p}.title { font-size: ${base + 3}px; font-weight: 700; line-height: 1.3; margin-bottom: 2px; }
+  ${p}.muted { font-size: ${base - 0.5}px; font-weight: 500; color: #000 !important; line-height: 1.35; }
+  ${p}.meta { font-size: ${base - 0.5}px; font-weight: 600; }
+  ${p}.divider { border-top: 1px solid #000; margin: 4.5px 0; width: 100%; height: 0; }
   ${p}.tbl { width: 100%; border-collapse: collapse; table-layout: auto; margin-bottom: 1.5px; break-inside: avoid; page-break-inside: avoid; }
   ${p}.tbl td { padding: 0.5px 0; vertical-align: top; color: #000 !important; }
   ${p}.tbl td.l { text-align: left; padding-right: 4px; word-break: break-word; }
   ${p}.tbl td.r { text-align: right; white-space: nowrap; }
   ${p}.tbl.bold td { font-weight: 600; }
   ${p}.item { margin-bottom: 4px; break-inside: avoid; page-break-inside: avoid; }
-  ${p}.item .name { font-weight: 700; line-height: 1.3; word-break: break-word; margin-bottom: 0.5px; }
-  ${p}.total .tbl td { font-size: ${base + 2.5}px; font-weight: 700; padding: 1.5px 0; }
+  ${p}.item .name { font-weight: 700; line-height: 1.32; word-break: break-word; margin-bottom: 0.5px; }
+  ${p}.total .tbl td { font-size: ${base + 2}px; font-weight: 700; padding: 1.5px 0; }
   @page {
     ${scopePrefix ? "size: auto;" : `size: ${paper}mm ${heightMm}mm;`}
     margin: 0mm !important;
@@ -187,7 +187,7 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
 
 export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string {
   const heightMm = calculateReceiptHeightMm(d, paper);
-  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
+  const base = paper === 58 ? 10.5 : paper === 80 ? 11.5 : 12.5;
   const printWidth = paper === 58 ? 42 : paper === 80 ? 68 : 90;
 
   return `<!doctype html>
@@ -1152,4 +1152,88 @@ export async function printReceiptViaWebSerial(
     }
     isSerialPrintLocked = false;
   }
+}
+
+const WINDOWS_BRIDGE_URL = "http://127.0.0.1:19100";
+let isBridgePrintLocked = false;
+
+/**
+ * Mengecek apakah Septy Print USB Bridge (http://127.0.0.1:19100) sedang aktif di Windows kasir.
+ */
+export async function checkWindowsPrintBridge(): Promise<{ active: boolean; printer?: string }> {
+  if (typeof fetch === "undefined") return { active: false };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 750);
+  try {
+    const res = await fetch(`${WINDOWS_BRIDGE_URL}/status`, {
+      method: "GET",
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return { active: false };
+    const data = (await res.json()) as { ok?: boolean; printer?: string };
+    return data?.ok ? { active: true, printer: data.printer } : { active: false };
+  } catch {
+    return { active: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Mengirim byte ESC/POS mentah (mode RAW) ke Septy Print USB Bridge di Windows
+ * agar printer thermal 58mm mencetak teks bawaan pabrik tanpa distorsi driver GDI Chrome/Edge.
+ */
+export async function printReceiptViaWindowsBridge(
+  d: ReceiptData,
+  paper: PaperWidth = 58
+): Promise<{ success: boolean; message: string }> {
+  if (isBridgePrintLocked) {
+    return { success: false, message: "Proses cetak Bridge USB sebelumnya masih berjalan." };
+  }
+  isBridgePrintLocked = true;
+  try {
+    const data = buildReceiptEscPos(d, paper);
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    const res = await fetch(`${WINDOWS_BRIDGE_URL}/print`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: copy.buffer,
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+    if (!res.ok || !json.ok) {
+      return { success: false, message: json.message || "Gagal mengirim data ke Bridge USB Windows." };
+    }
+    return { success: true, message: "Struk berhasil dicetak langsung via USB RAW (ESC/POS)!" };
+  } catch (err: any) {
+    return { success: false, message: err?.message || "Bridge Print USB tidak merespons." };
+  } finally {
+    isBridgePrintLocked = false;
+  }
+}
+
+/**
+ * Prioritaskan Windows Raw USB Bridge bila aktif (tanpa putus-putus GDI),
+ * lalu fallback ke Web Serial (COM Port).
+ */
+export async function printReceiptSmartUsb(
+  d: ReceiptData,
+  paper: PaperWidth = 58
+): Promise<{ success: boolean; message: string; usedBridge?: boolean }> {
+  const status = await checkWindowsPrintBridge();
+  if (status.active) {
+    const res = await printReceiptViaWindowsBridge(d, paper);
+    return { ...res, usedBridge: true };
+  }
+  const serialRes = await printReceiptViaWebSerial(d, paper);
+  if (
+    !serialRes.success &&
+    (serialRes.message.includes("dibatalkan") || serialRes.message.includes("belum mendukung"))
+  ) {
+    return {
+      success: false,
+      message: `${serialRes.message}\n\nTips Printer USB Windows: Klik "Unduh Bridge Print USB (.bat)" di bawah panduan cetak dan jalankan sekali di laptop agar printer USB langsung mencetak teks ESC/POS rapi tanpa putus-putus.`,
+    };
+  }
+  return serialRes;
 }

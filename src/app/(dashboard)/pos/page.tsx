@@ -18,7 +18,7 @@ import useSWR, { mutate as globalMutate } from "swr";
 import { QRCodeSVG } from "qrcode.react";
 import Barcode from "react-barcode";
 import { buildDynamicQris } from "@/lib/qris";
-import { buildReceiptHtml, printReceipt, printReceiptViaBluetooth, printReceiptViaWebSerial, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { buildReceiptHtml, checkWindowsPrintBridge, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
 import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
 import { findMatchingProduct, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
 
@@ -134,6 +134,7 @@ export default function PosPage() {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
   const [isSerialPrinting, setIsSerialPrinting] = useState(false);
+  const [bridgePrinter, setBridgePrinter] = useState<string | null>(null);
   const [autoPrint, setAutoPrint] = useState(false);
   const [isKioskModalOpen, setIsKioskModalOpen] = useState(false);
 
@@ -144,6 +145,15 @@ export default function PosPage() {
   useEffect(() => {
     setAutoPrint(localStorage.getItem("septy_auto_print") === "true");
   }, []);
+
+  useEffect(() => {
+    if (!receipt) return;
+    let alive = true;
+    checkWindowsPrintBridge().then((s) => {
+      if (alive) setBridgePrinter(s.active ? s.printer || "USB Thermal" : null);
+    });
+    return () => { alive = false; };
+  }, [receipt]);
 
   const toggleAutoPrint = (val: boolean) => {
     setAutoPrint(val);
@@ -163,8 +173,11 @@ export default function PosPage() {
     if (isSerialPrinting || !toPrint) return;
     setIsSerialPrinting(true);
     try {
-      const res = await printReceiptViaWebSerial(toPrint, paper);
-      if (!res.success) {
+      const res = await printReceiptSmartUsb(toPrint, paper);
+      if (res.usedBridge && res.success) {
+        const s = await checkWindowsPrintBridge();
+        if (s.active) setBridgePrinter(s.printer || "USB Thermal");
+      } else if (!res.success) {
         alert(res.message);
       }
     } catch (e: any) {
@@ -1842,13 +1855,30 @@ export default function PosPage() {
               </div>
 
               {/* Panduan Cetak Rapi 58mm */}
-              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-3 text-xs space-y-1 text-amber-900 dark:text-amber-200">
-                <div className="font-bold flex items-center gap-1.5 text-amber-900 dark:text-amber-100">
-                  <Zap className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" />
-                  Agar Struk 58mm Rapi &amp; Tidak Bertumpuk:
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-3 text-xs space-y-1.5 text-amber-900 dark:text-amber-200">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="font-bold flex items-center gap-1.5 text-amber-900 dark:text-amber-100">
+                    <Zap className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" />
+                    Struk Rapi Tanpa Putus-Putus (Printer USB):
+                  </div>
+                  {bridgePrinter ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      ● USB Raw Aktif: {bridgePrinter}
+                    </span>
+                  ) : (
+                    <a
+                      href="/Septy-Print-USB.bat"
+                      download="Septy-Print-USB.bat"
+                      className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <Download className="h-3 w-3" /> Unduh Bridge Print USB (.bat)
+                    </a>
+                  )}
                 </div>
                 <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  Gunakan kertas baru &amp; klik <strong>1. Bluetooth</strong> atau <strong>2. USB / COM Direct</strong> (ESC/POS native, paling bersih). Jika memakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Scale: 100</strong>, <strong>Margins: None</strong>, tutup printer rapat, dan matikan <em>Enable bidirectional support</em> di Windows Printer Properties.
+                  {bridgePrinter
+                    ? <>Bridge aktif! Klik <strong>2. USB / COM Direct</strong> untuk cetak ESC/POS murni langsung ke printer tanpa dialog browser dan tanpa terpotong.</>
+                    : <>Agar printer USB Windows mencetak teks ESC/POS standar tanpa putus-putus, klik <strong>Unduh Bridge Print USB (.bat)</strong>, buka file-nya sekali, lalu cetak dengan <strong>2. USB / COM Direct</strong>.</>}
                 </p>
               </div>
 
