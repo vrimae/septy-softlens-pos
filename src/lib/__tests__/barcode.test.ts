@@ -58,7 +58,7 @@ test("buildProductLabelHtml renders exact 33x15mm @page size, compact QR layout,
   assert.match(html, /le-0006/);
 });
 
-test("buildReceiptHtml formats 58mm receipt safely inside 44mm head without wrapper break-inside bug", () => {
+test("buildReceiptHtml formats 58mm receipt via centralized monospace pre layout without overflow or break-inside bug", () => {
   const html = buildReceiptHtml(
     {
       storeName: "Septy POS",
@@ -83,11 +83,11 @@ test("buildReceiptHtml formats 58mm receipt safely inside 44mm head without wrap
     58
   );
   assert.match(html, /id="receipt-page-style"/);
-  assert.match(html, /width:\s*42mm/);
-  assert.match(html, /class="tbl/);
+  assert.match(html, /size:\s*58mm\s+auto/);
+  assert.match(html, /white-space:\s*pre\s*!important/);
+  assert.match(html, /overflow:\s*visible\s*!important/);
   assert.match(html, /visibility:\s*visible\s*!important/);
-  assert.doesNotMatch(html, /\/\/\s*Pastikan/);
-  assert.doesNotMatch(html, /\.receipt-wrap\s*\{[^}]*break-inside:\s*avoid/);
+  assert.doesNotMatch(html, /overflow:\s*hidden/i);
 });
 
 test("buildReceiptEscPos emits 32-column sanitized ASCII for 58mm and never emits GS V cut command", () => {

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp, Download } from "lucide-react";
+import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -14,7 +14,8 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import useSWR from "swr";
-import { checkWindowsPrintBridge, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { ReceiptTextPreview } from "@/components/receipt-text-preview";
 
 type SaleTransaction = {
   id: string;
@@ -75,7 +76,7 @@ export default function RiwayatTransaksiPage() {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
   const [isSerialPrinting, setIsSerialPrinting] = useState(false);
-  const [bridgePrinter, setBridgePrinter] = useState<string | null>(null);
+  const [modalViewMode, setModalViewMode] = useState<"detail" | "text">("detail");
 
   useEffect(() => {
     const saved = localStorage.getItem("septy_paper");
@@ -83,15 +84,6 @@ export default function RiwayatTransaksiPage() {
     if (saved === "80") setPaper(80);
     if (saved === "104") setPaper(104);
   }, []);
-
-  useEffect(() => {
-    if (!selectedTrx) return;
-    let alive = true;
-    checkWindowsPrintBridge().then((s) => {
-      if (alive) setBridgePrinter(s.active ? s.printer || "USB Thermal" : null);
-    });
-    return () => { alive = false; };
-  }, [selectedTrx]);
 
   const { data: storeInfo = {} as any } = useSWR("store_info_history", async () => {
     const { data } = await supabase
@@ -238,10 +230,7 @@ export default function RiwayatTransaksiPage() {
     setIsSerialPrinting(true);
     try {
       const res = await printReceiptSmartUsb(toReceiptData(trx), paper);
-      if (res.usedBridge && res.success) {
-        const s = await checkWindowsPrintBridge();
-        if (s.active) setBridgePrinter(s.printer || "USB Thermal");
-      } else if (!res.success) {
+      if (!res.success) {
         alert(res.message);
       }
     } catch (e: any) {
@@ -663,15 +652,15 @@ export default function RiwayatTransaksiPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs font-semibold pt-2 border-t">
-                <span className="text-gray-500">Ukuran Kertas:</span>
-                <div className="flex gap-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold pt-2 border-t gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-gray-500">Kertas:</span>
                   {([58, 80, 104] as const).map((w) => (
                     <button
                       key={w}
                       type="button"
                       onClick={() => { setPaper(w); localStorage.setItem("septy_paper", String(w)); }}
-                      className={`px-3 py-1 rounded-md text-xs font-bold border transition-colors ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
                         paper === w
                           ? "bg-slate-900 text-white border-slate-900"
                           : "bg-white dark:bg-[#1e2329] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800"
@@ -681,7 +670,31 @@ export default function RiwayatTransaksiPage() {
                     </button>
                   ))}
                 </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setModalViewMode("detail")}
+                    className={`px-2 py-1 rounded text-[11px] border ${modalViewMode === "detail" ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-[#1e2329] text-gray-600 border-gray-200"}`}
+                  >
+                    Ringkasan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalViewMode("text")}
+                    className={`px-2 py-1 rounded text-[11px] border ${modalViewMode === "text" ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-[#1e2329] text-gray-600 border-gray-200"}`}
+                  >
+                    Preview Teks
+                  </button>
+                </div>
               </div>
+
+              {modalViewMode === "text" && (
+                <ReceiptTextPreview
+                  document={{ kind: "sale", ...toReceiptData(selectedTrx) }}
+                  paper={paper}
+                  className="max-h-60 overflow-y-auto"
+                />
+              )}
 
               {/* Tips Cetak Rapi 58mm */}
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-0.5">

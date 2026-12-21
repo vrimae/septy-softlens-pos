@@ -4,7 +4,8 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Printer, ScanLine, Check, Plus, Trash2, Download, Crown, Sparkles } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { printTestReceiptBluetooth } from "@/lib/receipt";
+import { createTestReceiptDocument, printTestReceiptBluetooth, ReceiptDocument } from "@/lib/receipt";
+import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 
 export default function SettingsPage() {
   // Branches state
@@ -14,6 +15,7 @@ export default function SettingsPage() {
   // Hardware sync states
   const [printerSyncing, setPrinterSyncing] = useState(false);
   const [printerSynced, setPrinterSynced] = useState(false);
+  const [testReceiptDoc, setTestReceiptDoc] = useState<ReceiptDocument | null>(null);
   const [scannerSyncing, setScannerSyncing] = useState(false);
   const [scannerSynced, setScannerSynced] = useState(false);
 
@@ -411,15 +413,32 @@ export default function SettingsPage() {
             </div>
             <h3 className="font-bold text-gray-900 dark:text-gray-100 mb-1">Printer Thermal</h3>
             <p className="text-xs text-gray-400 mb-6">Integrasi Smartcom untuk Cetak Struk POS & Label Produk (USB/Bluetooth)</p>
-            <Button 
-              onClick={handleSyncPrinter}
-              disabled={printerSyncing}
-              className={`w-full font-bold transition-all ${ printerSynced ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-slate-900 hover:bg-slate-800 text-white" }`}
-            >
-              <Printer className="h-4 w-4 mr-2" /> 
-              {printerSyncing ? "Menghubungkan..." : printerSynced ? "Printer Terhubung!" : "Sinkronkan Printer"}
-            </Button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button 
+                onClick={handleSyncPrinter}
+                disabled={printerSyncing}
+                className={`flex-1 font-bold transition-all ${ printerSynced ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-slate-900 hover:bg-slate-800 text-white" }`}
+              >
+                <Printer className="h-4 w-4 mr-2" /> 
+                {printerSyncing ? "Menghubungkan..." : printerSynced ? "Printer Terhubung!" : "Sinkronkan Printer"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setTestReceiptDoc(createTestReceiptDocument(58))}
+                className="font-bold"
+              >
+                Preview &amp; Tes Struk
+              </Button>
+            </div>
           </div>
+
+          <ReceiptPrintDialog
+            open={!!testReceiptDoc}
+            onOpenChange={(open) => !open && setTestReceiptDoc(null)}
+            title="Preview & Uji Cetak Struk Thermal"
+            document={testReceiptDoc}
+          />
 
           <div className="border border-gray-100 dark:border-gray-800/50 bg-gray-50 dark:bg-[#1e2329]/50 rounded-xl p-6 text-center">
             <div className="w-12 h-12 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4">

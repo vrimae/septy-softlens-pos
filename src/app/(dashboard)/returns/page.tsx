@@ -3,7 +3,9 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, RefreshCw } from "lucide-react";
+import { Plus, Printer, RefreshCw } from "lucide-react";
+import { ReceiptDocument } from "@/lib/receipt";
+import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
 import { returnsService } from "@/lib/services";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId } from "@/lib/supabase/db";
@@ -41,6 +43,7 @@ export default function ReturnsPage() {
   const [exchangeWith, setExchangeWith] = useState("");
   const [difference, setDifference] = useState("0");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [printDoc, setPrintDoc] = useState<ReceiptDocument | null>(null);
 
   const fetchReturns = async () => {
     setLoading(true);
@@ -155,6 +158,7 @@ export default function ReturnsPage() {
               <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Item Retur & Alasan</TableHead>
               <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Tukar Dengan</TableHead>
               <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-right">Selisih Biaya</TableHead>
+              <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-4 px-6 text-center">Struk</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -178,11 +182,43 @@ export default function ReturnsPage() {
                 <TableCell className="px-6 py-4 text-right font-semibold text-gray-900 dark:text-gray-100 text-sm">
                   {r.difference === 0 ? "Rp 0 (Pas)" : `Rp ${r.difference.toLocaleString()}`}
                 </TableCell>
+                <TableCell className="px-6 py-4 text-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPrintDoc({
+                        kind: "return",
+                        storeName: "Septy Softlens",
+                        branchName: "Pusat",
+                        returnNumber: r.id,
+                        originalInvoice: r.originalTrx,
+                        date: r.date,
+                        cashier: r.handler,
+                        customer: "Umum",
+                        reason: r.reason,
+                        items: [{ name: r.item, qty: r.qty, price: r.difference }],
+                        totalRefund: r.difference,
+                        refundMethod: r.difference > 0 ? "Tunai" : "Tukar Barang",
+                      })
+                    }
+                    title="Preview & Cetak Struk Retur"
+                    className="p-1.5 text-gray-600 hover:bg-gray-100 dark:hover:bg-[#2a303c] rounded-lg"
+                  >
+                    <Printer className="h-4 w-4" />
+                  </button>
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </div>
+
+      <ReceiptPrintDialog
+        open={!!printDoc}
+        onOpenChange={(open) => !open && setPrintDoc(null)}
+        title="Struk Retur Penjualan"
+        document={printDoc}
+      />
 
       {/* Modal Tambah Retur */}
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>

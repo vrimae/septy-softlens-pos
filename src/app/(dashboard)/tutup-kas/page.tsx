@@ -4,8 +4,11 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Printer } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId } from "@/lib/supabase/db";
+import { ReceiptDocument } from "@/lib/receipt";
+import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 
 type ShiftClosing = {
   id: string;
@@ -24,6 +27,7 @@ export default function TutupKasPage() {
   const [closings, setClosings] = useState<ShiftClosing[]>([]);
   const [successMsg, setSuccessMsg] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [printDoc, setPrintDoc] = useState<ReceiptDocument | null>(null);
 
   const fetchClosings = async () => {
     try {
@@ -185,6 +189,7 @@ export default function TutupKasPage() {
                     <TableHead className="py-3 px-4 text-right">Sistem</TableHead>
                     <TableHead className="py-3 px-4 text-right">Fisik</TableHead>
                     <TableHead className="py-3 px-4 text-center">Status</TableHead>
+                    <TableHead className="py-3 px-4 text-center">Struk</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -212,6 +217,29 @@ export default function TutupKasPage() {
                           </div>
                         )}
                       </TableCell>
+                      <TableCell className="py-3.5 px-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPrintDoc({
+                              kind: "shift_closing",
+                              storeName: "Septy Softlens",
+                              branchName: "Pusat",
+                              closingId: c.id.slice(0, 8).toUpperCase(),
+                              date: c.timestamp,
+                              systemCash: c.systemCash,
+                              actualCash: c.actualCash,
+                              difference: c.difference,
+                              status: c.status,
+                              notes: c.notes,
+                            })
+                          }
+                          title="Preview & Cetak Struk Tutup Kas"
+                          className="p-1.5 text-gray-600 hover:bg-gray-100 dark:hover:bg-[#2a303c] rounded-lg"
+                        >
+                          <Printer className="h-4 w-4" />
+                        </button>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -220,6 +248,13 @@ export default function TutupKasPage() {
           </CardContent>
         </Card>
       </div>
+
+      <ReceiptPrintDialog
+        open={!!printDoc}
+        onOpenChange={(open) => !open && setPrintDoc(null)}
+        title="Struk Laporan Tutup Kas"
+        document={printDoc}
+      />
     </div>
   );
 }

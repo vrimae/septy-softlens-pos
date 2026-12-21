@@ -3,7 +3,9 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, RefreshCw, Trash2, Search } from "lucide-react";
+import { Plus, Printer, RefreshCw, Trash2, Search } from "lucide-react";
+import { ReceiptDocument } from "@/lib/receipt";
+import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
 import { unwrap, scopeBranch, friendlyError } from "@/lib/supabase/db";
 import {
@@ -46,6 +48,7 @@ export default function PurchasesPage() {
   const [poItems, setPoItems] = useState<POItem[]>([]);
   const [searchProduct, setSearchProduct] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [printDoc, setPrintDoc] = useState<ReceiptDocument | null>(null);
 
   const fetchPurchases = async () => {
     setLoading(true);
@@ -223,16 +226,17 @@ export default function PurchasesPage() {
               <TableHead className="font-bold text-gray-900 dark:text-gray-100 py-4 px-4">Supplier & Tgl</TableHead>
               <TableHead className="font-bold text-gray-900 dark:text-gray-100 py-4 px-4">Status / Metode</TableHead>
               <TableHead className="font-bold text-gray-900 dark:text-gray-100 py-4 px-4 text-right">Total Biaya</TableHead>
+              <TableHead className="font-bold text-gray-900 dark:text-gray-100 py-4 px-4 text-center">Struk</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={4} className="h-32 text-center text-gray-500">Memuat data pembelian...</TableCell>
+                <TableCell colSpan={5} className="h-32 text-center text-gray-500">Memuat data pembelian...</TableCell>
               </TableRow>
             ) : purchases.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="h-32 text-center text-gray-500">Belum ada catatan pembelian.</TableCell>
+                <TableCell colSpan={5} className="h-32 text-center text-gray-500">Belum ada catatan pembelian.</TableCell>
               </TableRow>
             ) : (
               purchases.map((po) => (
@@ -258,12 +262,41 @@ export default function PurchasesPage() {
                   <TableCell className="py-4 px-4 text-right">
                     <div className="font-bold text-gray-900 dark:text-gray-100">Rp {po.totalCost.toLocaleString('id-ID')}</div>
                   </TableCell>
+                  <TableCell className="py-4 px-4 text-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrintDoc({
+                          kind: "purchase",
+                          storeName: "Septy Softlens",
+                          branchName: "Pusat",
+                          poNumber: po.poNumber,
+                          date: po.date,
+                          supplierName: po.supplier,
+                          paymentStatus: `${po.status} (${po.paymentMethod})`,
+                          items: [{ name: `Pembelian ${po.poNumber}`, qty: 1, price: po.totalCost }],
+                          totalAmount: po.totalCost,
+                        })
+                      }
+                      title="Preview & Cetak Struk Pembelian"
+                      className="p-1.5 text-gray-600 hover:bg-gray-100 dark:hover:bg-[#2a303c] rounded-lg"
+                    >
+                      <Printer className="h-4 w-4" />
+                    </button>
+                  </TableCell>
                 </TableRow>
               ))
             )}
           </TableBody>
         </Table>
       </div>
+
+      <ReceiptPrintDialog
+        open={!!printDoc}
+        onOpenChange={(open) => !open && setPrintDoc(null)}
+        title="Struk Bukti Pembelian (PO)"
+        document={printDoc}
+      />
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
         <DialogContent className="sm:max-w-[700px] p-0 overflow-hidden bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-2xl">

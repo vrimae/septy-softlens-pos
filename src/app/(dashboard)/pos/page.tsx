@@ -18,7 +18,8 @@ import useSWR, { mutate as globalMutate } from "swr";
 import { QRCodeSVG } from "qrcode.react";
 import Barcode from "react-barcode";
 import { buildDynamicQris } from "@/lib/qris";
-import { buildReceiptHtml, checkWindowsPrintBridge, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { buildReceiptHtml, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
+import { ReceiptTextPreview } from "@/components/receipt-text-preview";
 import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
 import { findMatchingProduct, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
 
@@ -134,7 +135,7 @@ export default function PosPage() {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
   const [isSerialPrinting, setIsSerialPrinting] = useState(false);
-  const [bridgePrinter, setBridgePrinter] = useState<string | null>(null);
+  const [receiptViewMode, setReceiptViewMode] = useState<"html" | "text">("html");
   const [autoPrint, setAutoPrint] = useState(false);
   const [isKioskModalOpen, setIsKioskModalOpen] = useState(false);
 
@@ -145,15 +146,6 @@ export default function PosPage() {
   useEffect(() => {
     setAutoPrint(localStorage.getItem("septy_auto_print") === "true");
   }, []);
-
-  useEffect(() => {
-    if (!receipt) return;
-    let alive = true;
-    checkWindowsPrintBridge().then((s) => {
-      if (alive) setBridgePrinter(s.active ? s.printer || "USB Thermal" : null);
-    });
-    return () => { alive = false; };
-  }, [receipt]);
 
   const toggleAutoPrint = (val: boolean) => {
     setAutoPrint(val);
@@ -174,10 +166,7 @@ export default function PosPage() {
     setIsSerialPrinting(true);
     try {
       const res = await printReceiptSmartUsb(toPrint, paper);
-      if (res.usedBridge && res.success) {
-        const s = await checkWindowsPrintBridge();
-        if (s.active) setBridgePrinter(s.printer || "USB Thermal");
-      } else if (!res.success) {
+      if (!res.success) {
         alert(res.message);
       }
     } catch (e: any) {
@@ -1844,15 +1833,38 @@ export default function PosPage() {
                 </label>
               </div>
 
-              <div className="bg-gray-100 dark:bg-[#0f1115] rounded-lg p-2 overflow-auto">
-                <iframe
-                  id="preview-receipt-iframe"
-                  title="Preview Struk"
-                  srcDoc={buildReceiptHtml(receipt, paper)}
-                  className="bg-white mx-auto block rounded shadow-sm w-full"
-                  style={{ maxWidth: paper === 58 ? 260 : paper === 80 ? 340 : 420, height: 350, border: 0 }}
-                />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setReceiptViewMode("html")}
+                    className={`px-2.5 py-1 rounded border text-[11px] ${receiptViewMode === "html" ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-[#1e2329] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800"}`}
+                  >
+                    Preview Cetak
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptViewMode("text")}
+                    className={`px-2.5 py-1 rounded border text-[11px] ${receiptViewMode === "text" ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-[#1e2329] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800"}`}
+                  >
+                    Preview Teks (Monospace)
+                  </button>
+                </div>
               </div>
+
+              {receiptViewMode === "text" ? (
+                <ReceiptTextPreview document={{ kind: "sale", ...receipt }} paper={paper} className="max-h-[350px] overflow-y-auto" />
+              ) : (
+                <div className="bg-gray-100 dark:bg-[#0f1115] rounded-lg p-2 overflow-auto">
+                  <iframe
+                    id="preview-receipt-iframe"
+                    title="Preview Struk"
+                    srcDoc={buildReceiptHtml(receipt, paper)}
+                    className="bg-white mx-auto block rounded shadow-sm w-full"
+                    style={{ maxWidth: paper === 58 ? 260 : paper === 80 ? 340 : 420, height: 350, border: 0 }}
+                  />
+                </div>
+              )}
 
               {/* Panduan Cetak Rapi 58mm */}
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-3 text-xs space-y-1 text-amber-900 dark:text-amber-200">
