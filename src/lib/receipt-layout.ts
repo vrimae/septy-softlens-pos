@@ -729,7 +729,7 @@ export function buildReceiptScopedCss(paper: PaperWidth, _heightMm: number, scop
     width: ${bodyWidthMm}mm !important;
     max-width: ${bodyWidthMm}mm !important;
     margin: 0 auto !important;
-    padding: 1mm 1mm 0 1mm !important;
+    padding: 1mm 0.5mm 0 0.5mm !important;
     font-family: "Courier New", Consolas, monospace !important;
     font-size: 11px !important;
     line-height: 14px !important;
@@ -779,12 +779,14 @@ export function buildReceiptScopedCss(paper: PaperWidth, _heightMm: number, scop
   ${p}.r-center {
     text-align: center !important;
     white-space: pre-wrap !important;
-    word-break: break-word !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
   }
   ${p}.r-wrap {
     text-align: left !important;
     white-space: pre-wrap !important;
-    word-break: break-word !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
   }
   ${p}.r-div {
     text-align: center !important;
@@ -793,21 +795,25 @@ export function buildReceiptScopedCss(paper: PaperWidth, _heightMm: number, scop
   }
   ${p}.r-row {
     display: flex !important;
+    flex-wrap: wrap !important;
     justify-content: space-between !important;
     align-items: flex-start !important;
-    gap: 4px !important;
+    column-gap: 4px !important;
+    row-gap: 0 !important;
     width: 100% !important;
     font-weight: 400 !important;
   }
   ${p}.r-row .r-l {
-    flex: 1 1 auto !important;
+    flex: 0 1 auto !important;
     min-width: 0 !important;
     text-align: left !important;
     white-space: pre-wrap !important;
-    word-break: break-word !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
   }
   ${p}.r-row .r-r {
     flex: 0 0 auto !important;
+    margin-left: auto !important;
     text-align: right !important;
     white-space: pre !important;
     font-variant-numeric: tabular-nums !important;
