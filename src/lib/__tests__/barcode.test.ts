@@ -84,6 +84,8 @@ test("buildReceiptHtml formats 58mm receipt via centralized monospace pre layout
   );
   assert.match(html, /id="receipt-page-style"/);
   assert.match(html, /size:\s*58mm\s+auto/);
+  assert.match(html, /line-height:\s*14px\s*!important/);
+  assert.match(html, /break-inside:\s*avoid\s*!important/);
   assert.match(html, /white-space:\s*pre\s*!important/);
   assert.match(html, /overflow:\s*visible\s*!important/);
   assert.match(html, /visibility:\s*visible\s*!important/);

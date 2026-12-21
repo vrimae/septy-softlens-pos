@@ -96,6 +96,9 @@ function mountTopLevelPrintPortal(portalCss: string, bodyHtml: string, onCleanup
         overflow: visible !important;
         background: #ffffff !important;
         color: #000000 !important;
+        box-shadow: none !important;
+        filter: none !important;
+        transform: none !important;
       }
       ${portalCss}
     }

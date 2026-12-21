@@ -547,90 +547,276 @@ function sanitizeReceiptTextKeepSpaces(line: string): string {
 }
 
 // ==============================================================================
-// OUTPUT 3: HTML & CSS PRINT PORTAL / IFRAME PREVIEW
+// OUTPUT 3: HTML & CSS PRINT PORTAL / IFRAME PREVIEW (SERAGAM UNTUK SEMUA STRUK)
 // ==============================================================================
 
 const escHtml = (s: string) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
 export function calculateReceiptHeightMmForLines(lineCount: number, paper: PaperWidth = 58): number {
-  const lineMm = paper === 58 ? 4.3 : 4.8;
-  return Math.max(70, Math.ceil(lineCount * lineMm + 24));
+  const lineMm = paper === 58 ? 3.8 : 4.2;
+  return Math.max(70, Math.ceil(lineCount * lineMm + 16));
+}
+
+function renderHtmlFromStructuredBlocks(doc: ReceiptDocument, paper: PaperWidth): string {
+  const htmlDivLen = paper === 58 ? 26 : paper === 80 ? 40 : 48;
+  const htmlDiv = "-".repeat(htmlDivLen);
+
+  const mkRow = (left: string, right: string, extraCls = "") =>
+    `<div class="r-row${extraCls ? " " + extraCls : ""}"><span class="r-l">${escHtml(sanitizeReceiptText(left))}</span><span class="r-r">${escHtml(sanitizeReceiptText(right))}</span></div>`;
+
+  const mkCenter = (text: string, isTitle = false) =>
+    `<div class="r-line r-center${isTitle ? " r-title" : ""}">${escHtml(sanitizeReceiptText(text))}</div>`;
+
+  const mkWrap = (text: string) =>
+    `<div class="r-line r-wrap">${escHtml(sanitizeReceiptText(text))}</div>`;
+
+  const mkDiv = () => `<div class="r-line r-div">${htmlDiv}</div>`;
+  const mkBlank = () => `<div class="r-line r-spacer">&nbsp;</div>`;
+
+  const parts: string[] = [];
+
+  // Header toko seragam untuk semua jenis struk
+  const pushStoreHeader = (storeName: string, address?: string, phone?: string, branchName?: string) => {
+    parts.push(mkCenter(storeName || "Septy Softlens", true));
+    if (address) parts.push(mkCenter(address));
+    if (phone) parts.push(mkCenter(`Telp/WA: ${phone}`));
+    if (branchName) parts.push(mkCenter(`Cabang: ${branchName}`));
+    parts.push(mkDiv());
+  };
+
+  if (doc.kind === "return") {
+    pushStoreHeader(doc.storeName, doc.address, doc.phone, doc.branchName);
+    parts.push(mkCenter("STRUK RETUR PENJUALAN", true));
+    parts.push(mkDiv());
+    parts.push(mkRow("No. Retur", doc.returnNumber));
+    parts.push(mkRow("No. Struk", doc.originalInvoice));
+    parts.push(mkRow("Tanggal", doc.date));
+    if (doc.cashier) parts.push(mkRow("Petugas", doc.cashier));
+    parts.push(mkRow("Pelanggan", doc.customer || "Umum"));
+    parts.push(mkDiv());
+    for (const it of doc.items || []) {
+      parts.push(`<div class="r-block">${mkWrap(it.name || "Produk")}${mkRow(`${it.qty} x ${money(it.price)}`, money(it.qty * it.price))}</div>`);
+    }
+    parts.push(mkDiv());
+    parts.push(mkRow("TOTAL REFUND", money(doc.totalRefund), "r-total"));
+    if (doc.refundMethod) parts.push(mkRow("Metode", doc.refundMethod));
+    if (doc.reason) {
+      parts.push(mkDiv());
+      parts.push(mkWrap(`Alasan: ${doc.reason}`));
+    }
+    parts.push(mkDiv());
+    parts.push(mkCenter(doc.footer || "Barang retur telah diverifikasi."));
+  } else if (doc.kind === "purchase") {
+    pushStoreHeader(doc.storeName, doc.address, doc.phone, doc.branchName);
+    parts.push(mkCenter("BUKTI PEMBELIAN (PO)", true));
+    parts.push(mkDiv());
+    parts.push(mkRow("No. PO", doc.poNumber));
+    parts.push(mkRow("Tanggal", doc.date));
+    parts.push(mkRow("Supplier", doc.supplierName));
+    if (doc.staffName) parts.push(mkRow("Petugas", doc.staffName));
+    if (doc.paymentStatus) parts.push(mkRow("Status", doc.paymentStatus));
+    parts.push(mkDiv());
+    for (const it of doc.items || []) {
+      parts.push(`<div class="r-block">${mkWrap(it.name || "Produk")}${mkRow(`${it.qty} x ${money(it.price)}`, money(it.qty * it.price))}</div>`);
+    }
+    parts.push(mkDiv());
+    parts.push(mkRow("TOTAL BELI", money(doc.totalAmount), "r-total"));
+    if (doc.notes) {
+      parts.push(mkDiv());
+      parts.push(mkWrap(`Catatan: ${doc.notes}`));
+    }
+    parts.push(mkDiv());
+    parts.push(mkCenter("Dokumen Internal Gudang"));
+  } else if (doc.kind === "shift_closing") {
+    pushStoreHeader(doc.storeName, doc.address, doc.phone, doc.branchName);
+    parts.push(mkCenter("LAPORAN TUTUP KAS", true));
+    parts.push(mkDiv());
+    if (doc.closingId) parts.push(mkRow("No. Shift", doc.closingId));
+    parts.push(mkRow("Waktu", doc.date));
+    if (doc.cashier) parts.push(mkRow("Kasir", doc.cashier));
+    parts.push(mkDiv());
+    parts.push(mkRow("Kas Sistem", money(doc.systemCash)));
+    parts.push(mkRow("Kas Fisik", money(doc.actualCash)));
+    parts.push(mkRow("Selisih", money(doc.difference)));
+    parts.push(mkDiv());
+    parts.push(mkRow("STATUS SHIFT", doc.status, "r-total"));
+    if (doc.notes) {
+      parts.push(mkDiv());
+      parts.push(mkWrap(`Catatan: ${doc.notes}`));
+    }
+    parts.push(mkDiv());
+    parts.push(mkCenter("Rekonsiliasi Shift Kasir"));
+  } else if (doc.kind === "test") {
+    pushStoreHeader(doc.storeName, doc.address, doc.phone, doc.branchName);
+    parts.push(mkCenter("TES CETAK PRINTER", true));
+    parts.push(mkDiv());
+    parts.push(mkRow("Tanggal", doc.date));
+    if (doc.cashier) parts.push(mkRow("Kasir", doc.cashier));
+    parts.push(mkRow("Lebar", `${paper}mm (${getCharWidth(paper)} kol)`));
+    if (doc.printerModel) parts.push(mkRow("Printer", doc.printerModel));
+    parts.push(mkDiv());
+    parts.push(`<div class="r-block">${mkWrap("Uji Baris Item Thermal")}${mkRow("1 x 33.000", "33.000")}</div>`);
+    parts.push(mkDiv());
+    parts.push(mkRow("TOTAL", "33.000", "r-total"));
+    parts.push(mkDiv());
+    parts.push(mkCenter("Koneksi Berhasil! Printer Siap."));
+  } else {
+    pushStoreHeader(doc.storeName, doc.address, doc.phone, doc.branchName);
+    parts.push(mkRow("No. Struk", doc.invoice));
+    parts.push(mkRow("Tanggal", doc.date));
+    if (doc.cashier) parts.push(mkRow("Kasir", doc.cashier));
+    const custLabel = doc.customer
+      ? `${doc.customer}${doc.customerLevel && doc.customerLevel !== "REGULER" ? ` (${doc.customerLevel})` : ""}`
+      : "Umum";
+    parts.push(mkRow("Pelanggan", custLabel));
+    parts.push(
+      mkRow(
+        "Metode",
+        doc.paymentMethodLabel || (doc.payments || []).map((p) => p.label).join(" + ") || "Tunai"
+      )
+    );
+    parts.push(mkDiv());
+    for (const it of doc.items || []) {
+      parts.push(`<div class="r-block">${mkWrap(it.name || "Produk")}${mkRow(`${it.qty} x ${money(it.price)}`, money(it.qty * it.price))}</div>`);
+    }
+    parts.push(mkDiv());
+    parts.push(mkRow("Subtotal", money(doc.subtotal)));
+    if ((doc.memberDiscount || 0) > 0) {
+      parts.push(
+        mkRow(`Pot. Member${doc.customerLevel ? ` (${doc.customerLevel})` : ""}`, `- ${money(doc.memberDiscount || 0)}`)
+      );
+    }
+    if ((doc.discount || 0) > 0) {
+      parts.push(mkRow("Diskon", `- ${money(doc.discount)}`));
+    }
+    parts.push(mkRow("TOTAL", money(doc.total), "r-total"));
+    parts.push(mkDiv());
+    for (const p of doc.payments || []) {
+      parts.push(mkRow(p.label, money(p.amount)));
+    }
+    const paidAmt = doc.amountPaid ?? (doc.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0);
+    parts.push(mkRow("Uang Diterima", money(paidAmt)));
+    parts.push(mkRow("Kembalian", money(doc.change)));
+    if ((doc.pointsEarned || 0) > 0) {
+      parts.push(mkRow("Poin Didapat", `+${doc.pointsEarned} Poin`));
+    }
+    parts.push(mkDiv());
+    parts.push(mkCenter(doc.footer || "Terima kasih telah berbelanja di Septy Softlens!"));
+    parts.push(mkCenter("Barang yang sudah dibeli tidak dapat ditukar/dikembalikan."));
+  }
+
+  // Ruang kosong secukupnya untuk sobek manual tanpa halaman tambahan
+  parts.push(mkBlank(), mkBlank(), mkBlank());
+
+  return `<div class="receipt-wrap">\n${parts.join("\n")}\n</div>`;
 }
 
 export function renderReceiptBodyHtml(doc: ReceiptDocument, paper: PaperWidth = 58): string {
-  const lines = renderReceiptLines(doc, paper);
-  const rows = lines
-    .map((line) => {
-      const cls =
-        line.role === "title"
-          ? "r-line r-title"
-          : line.role === "total"
-          ? "r-line r-total"
-          : line.bold
-          ? "r-line r-bold"
-          : "r-line";
-      return `<div class="${cls}">${escHtml(line.text)}</div>`;
-    })
-    .join("\n");
-
-  return `<div class="receipt-wrap">\n${rows}\n</div>`;
+  return renderHtmlFromStructuredBlocks(doc, paper);
 }
 
 export function buildReceiptScopedCss(paper: PaperWidth, _heightMm: number, scopePrefix = ""): string {
-  // Lebar area cetak aman: 58mm roll memiliki kepala cetak fisik 48mm (set 46mm agar simetris & tidak terpotong di kiri/kanan),
-  // 80mm roll = 72mm, 104mm = 96mm.
-  const bodyWidthMm = paper === 58 ? 46 : paper === 80 ? 72 : 96;
-  // Ukuran font dipilih agar tepat CHAR_WIDTH (32/48/58) karakter muat utuh dalam lebar kertas
-  // tanpa overflow horizontal ataupun wrap kolom nilai kanan.
-  const fontSizePx = paper === 58 ? 9.5 : paper === 80 ? 10 : 10.5;
+  const bodyWidthMm = paper === 58 ? 48 : paper === 80 ? 72 : 96;
   const p = scopePrefix ? `${scopePrefix} ` : "";
 
   return `
   @page {
     size: ${paper}mm auto;
-    margin: 0mm !important;
+    margin: 0 !important;
   }
   ${p}.receipt-wrap {
-    width: ${bodyWidthMm}mm;
-    max-width: ${bodyWidthMm}mm;
-    margin: 0 auto;
-    padding: 2mm 0.5mm 6mm 0.5mm;
-    font-family: "Consolas", "Lucida Console", "Courier New", monospace !important;
-    font-size: ${fontSizePx}px;
-    font-weight: 400;
-    line-height: 1.3;
-    text-align: left;
-    color: #000 !important;
-    background: #fff !important;
+    width: ${bodyWidthMm}mm !important;
+    max-width: ${bodyWidthMm}mm !important;
+    margin: 0 auto !important;
+    padding: 1mm 1mm 0 1mm !important;
+    font-family: "Courier New", Consolas, monospace !important;
+    font-size: 11px !important;
+    line-height: 14px !important;
+    letter-spacing: 0 !important;
+    font-weight: 400 !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    opacity: 1 !important;
+    filter: none !important;
+    transform: none !important;
+    position: static !important;
     overflow: visible !important;
     -webkit-font-smoothing: none !important;
     text-rendering: optimizeSpeed !important;
-    font-kerning: none;
+    font-kerning: none !important;
   }
   ${p}.receipt-wrap * {
-    font-family: "Consolas", "Lucida Console", "Courier New", monospace !important;
-    color: #000 !important;
+    font-family: "Courier New", Consolas, monospace !important;
+    font-size: 11px !important;
+    line-height: 14px !important;
+    letter-spacing: 0 !important;
+    color: #000000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    opacity: 1 !important;
+    filter: none !important;
+    transform: none !important;
     box-sizing: border-box !important;
+    margin: 0 !important;
+    padding: 0 !important;
     -webkit-font-smoothing: none !important;
     text-rendering: optimizeSpeed !important;
-    font-kerning: none;
+    font-kerning: none !important;
+  }
+  ${p}.r-line,
+  ${p}.r-row,
+  ${p}.r-block {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    overflow: visible !important;
   }
   ${p}.r-line {
+    display: block !important;
+    font-weight: 400 !important;
+  }
+  ${p}.r-center {
+    text-align: center !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+  ${p}.r-wrap {
+    text-align: left !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+  ${p}.r-div {
+    text-align: center !important;
     white-space: pre !important;
-    display: block;
-    font-weight: 400;
-    margin: 0;
-    padding: 0;
-    overflow: visible !important;
+    font-weight: 400 !important;
+  }
+  ${p}.r-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 4px !important;
+    width: 100% !important;
+    font-weight: 400 !important;
+  }
+  ${p}.r-row .r-l {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    text-align: left !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+  ${p}.r-row .r-r {
+    flex: 0 0 auto !important;
+    text-align: right !important;
+    white-space: pre !important;
+    font-variant-numeric: tabular-nums !important;
   }
   ${p}.r-title {
     font-weight: 700 !important;
   }
-  ${p}.r-total {
-    font-weight: 700 !important;
-  }
-  ${p}.r-bold {
+  ${p}.r-total,
+  ${p}.r-total * {
     font-weight: 700 !important;
   }`;
 }
@@ -638,6 +824,7 @@ export function buildReceiptScopedCss(paper: PaperWidth, _heightMm: number, scop
 export function renderReceiptHtml(doc: ReceiptDocument, paper: PaperWidth = 58): string {
   const lines = renderReceiptLines(doc, paper);
   const heightMm = calculateReceiptHeightMmForLines(lines.length, paper);
+  const widthMm = paper === 58 ? 48 : paper === 80 ? 72 : 96;
   const titleText =
     doc.kind === "return"
       ? `Retur ${doc.returnNumber}`
@@ -658,7 +845,7 @@ export function renderReceiptHtml(doc: ReceiptDocument, paper: PaperWidth = 58):
 <style id="receipt-page-style">
   @page {
     size: ${paper}mm auto;
-    margin: 0mm !important;
+    margin: 0 !important;
   }
 </style>
 <style>
@@ -668,27 +855,27 @@ export function renderReceiptHtml(doc: ReceiptDocument, paper: PaperWidth = 58):
     print-color-adjust: exact !important;
   }
   html, body {
-    margin: 0 auto !important;
+    margin: 0 !important;
     padding: 0 !important;
-    background: #fff !important;
-    color: #000 !important;
-    width: ${paper === 58 ? 46 : paper === 80 ? 72 : 96}mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    width: ${widthMm}mm !important;
     height: auto !important;
     overflow: visible !important;
-    font-family: "Consolas", "Lucida Console", "Courier New", monospace;
-    font-size: ${paper === 58 ? 9.5 : paper === 80 ? 10 : 10.5}px;
-    line-height: 1.3;
+    font-family: "Courier New", Consolas, monospace !important;
+    font-size: 11px !important;
+    line-height: 14px !important;
   }
   ${buildReceiptScopedCss(paper, heightMm, "")}
   @media print {
     html, body {
       visibility: visible !important;
       opacity: 1 !important;
-      margin: 0 auto !important;
+      margin: 0 !important;
       padding: 0 !important;
-      background: #fff !important;
-      color: #000 !important;
-      width: ${paper === 58 ? 46 : paper === 80 ? 72 : 96}mm !important;
+      background: #ffffff !important;
+      color: #000000 !important;
+      width: ${widthMm}mm !important;
       overflow: visible !important;
     }
   }

@@ -157,6 +157,10 @@ test("all 5 receipt types stay strictly within CHAR_WIDTH for 58mm and 80mm text
 
     const html58 = renderReceiptHtml(doc, 58);
     assert.match(html58, /size:\s*58mm\s+auto/);
+    assert.match(html58, /width:\s*48mm\s*!important/);
+    assert.match(html58, /font-size:\s*11px\s*!important/);
+    assert.match(html58, /line-height:\s*14px\s*!important/);
+    assert.match(html58, /break-inside:\s*avoid\s*!important/);
     assert.match(html58, /white-space:\s*pre\s*!important/);
   }
 });
