@@ -206,8 +206,11 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
     margin: 2px 0;
   }
   
+  /* Pastikan isi iframe selalu terlihat penuh saat dialog print terbuka */
   @media print {
     html, body {
+      visibility: visible !important;
+      opacity: 1 !important;
       margin: 0 !important;
       padding: 0 !important;
       background: #fff !important;
@@ -218,7 +221,7 @@ export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string
       width: ${printWidth}mm !important;
       max-width: 100% !important;
       margin: 0 auto !important;
-      padding: 1.5mm 0.5mm 5mm 0.5mm !important;
+      padding: 1.5mm 0.5mm 4mm 0.5mm !important;
     }
     .item, .row {
       break-inside: avoid;
@@ -278,7 +281,8 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
     isReceiptPrintLocked = false;
   };
 
-  // Selalu gunakan iframe cetak terisolasi (BUKAN #preview-receipt-iframe dalam modal yang terbatasi tinggi 350px)
+  /* Jangan pakai visibility:hidden atau left:-9999px karena browser Edge/Chrome mencetak halaman BLANK. */
+  /* Cukup 1px x 1px di pojok kanan bawah agar compositor print tetap me-render isi struk penuh. */
   let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
   if (iframe) {
     try { iframe.remove(); } catch (e) {}
@@ -287,14 +291,15 @@ export function printReceipt(d: ReceiptData, paper: PaperWidth = 58) {
   iframe = document.createElement("iframe");
   iframe.id = "thermal-print-iframe";
   iframe.style.position = "fixed";
-  iframe.style.left = "-9999px";
-  iframe.style.top = "0";
-  iframe.style.width = `${paper}mm`;
-  iframe.style.height = "100mm";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "1px";
+  iframe.style.height = "1px";
   iframe.style.border = "none";
   iframe.style.margin = "0";
   iframe.style.padding = "0";
-  iframe.style.visibility = "hidden";
+  iframe.style.pointerEvents = "none";
+  iframe.style.zIndex = "-1";
   document.body.appendChild(iframe);
 
   const win = iframe.contentWindow;

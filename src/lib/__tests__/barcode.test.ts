@@ -84,6 +84,8 @@ test("buildReceiptHtml formats 58mm receipt safely inside 44mm head without wrap
   );
   assert.match(html, /id="receipt-page-style"/);
   assert.match(html, /width:\s*44mm/);
+  assert.match(html, /visibility:\s*visible\s*!important/);
+  assert.doesNotMatch(html, /\/\/\s*Pastikan/);
   assert.doesNotMatch(html, /\.receipt-wrap\s*\{[^}]*break-inside:\s*avoid/);
 });
 
