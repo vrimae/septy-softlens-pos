@@ -670,11 +670,11 @@ export default function RiwayatTransaksiPage() {
                 </div>
               </div>
 
-              {/* Tips Anti Panjang di Device Baru */}
-              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200">
-                <p className="font-bold">💡 Tips Device Baru:</p>
-                <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                  Gunakan <strong>Cetak Bluetooth</strong> atau <strong>Cetak USB Langsung</strong> agar kertas tidak keluar panjang di device baru!
+              {/* Tips Cetak Rapi 58mm */}
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
+                <p className="font-bold">💡 Agar Struk 58mm Rapi &amp; Tidak Putus-Putus:</p>
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
+                  Gunakan <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong> untuk teks printer paling tajam. Jika pakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Margins: None</strong>, <strong>Scale: 100</strong>, dan driver di mode <strong>Continuous/Receipt</strong>.
                 </p>
               </div>
 

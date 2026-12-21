@@ -1841,14 +1841,14 @@ export default function PosPage() {
                 />
               </div>
 
-              {/* Panduan Cetak di Device Baru */}
+              {/* Panduan Cetak Rapi 58mm */}
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-3 text-xs space-y-1 text-amber-900 dark:text-amber-200">
                 <div className="font-bold flex items-center gap-1.5 text-amber-900 dark:text-amber-100">
                   <Zap className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" />
-                  Tips Agar Kertas Tidak Keluar Panjang di Komputer/Device Baru:
+                  Agar Struk 58mm Rapi &amp; Tidak Terpotong:
                 </div>
                 <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  Gunakan tombol <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong> agar kertas otomatis pas dan langsung berhenti di semua device tanpa perlu setting apa pun!
+                  Paling tajam: pakai <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong>. Jika pakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Margins: None</strong>, <strong>Scale: 100</strong>, dan pastikan mode printer Windows di <strong>Continuous / Receipt</strong>.
                 </p>
               </div>
 
