@@ -100,7 +100,7 @@ function renderReceiptBodyHtml(d: ReceiptData): string {
       (it) => `
       <div class="item">
         <div class="name">${esc(it.name)}</div>
-        ${row(`${it.qty} x ${rp(it.price)}`, rp(it.qty * it.price), true)}
+        ${row(`${it.qty} x ${rp(it.price)}`, rp(it.qty * it.price))}
       </div>`
     )
     .join("");
@@ -112,24 +112,24 @@ function renderReceiptBodyHtml(d: ReceiptData): string {
   ${d.branchName ? `<div class="center muted">Cabang: ${esc(d.branchName)}</div>` : ""}
   <div class="divider"></div>
   <div class="meta">
-    ${row("No. Struk", esc(d.invoice), true)}
-    ${row("Tanggal", esc(d.date), true)}
-    ${d.cashier ? row("Kasir", esc(d.cashier), true) : ""}
-    ${row("Pelanggan", esc(d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum"), true)}
-    ${row("Metode", esc(d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join(" + ") || "Tunai"), true)}
+    ${row("No. Struk", esc(d.invoice))}
+    ${row("Tanggal", esc(d.date))}
+    ${d.cashier ? row("Kasir", esc(d.cashier)) : ""}
+    ${row("Pelanggan", esc(d.customer ? `${d.customer}${d.customerLevel && d.customerLevel !== 'REGULER' ? ` (${d.customerLevel})` : ''}` : "Umum"))}
+    ${row("Metode", esc(d.paymentMethodLabel || (d.payments || []).map((p) => p.label).join(" + ") || "Tunai"))}
   </div>
   <div class="divider"></div>
   ${items}
   <div class="divider"></div>
-  ${row("Subtotal", rp(d.subtotal), true)}
-  ${(d.memberDiscount || 0) > 0 ? row(`Pot. Member${d.customerLevel ? ` (${esc(d.customerLevel)})` : ""}`, `- ${rp(d.memberDiscount || 0)}`, true) : ""}
-  ${d.discount > 0 ? row("Diskon", `- ${rp(d.discount)}`, true) : ""}
+  ${row("Subtotal", rp(d.subtotal))}
+  ${(d.memberDiscount || 0) > 0 ? row(`Pot. Member${d.customerLevel ? ` (${esc(d.customerLevel)})` : ""}`, `- ${rp(d.memberDiscount || 0)}`) : ""}
+  ${d.discount > 0 ? row("Diskon", `- ${rp(d.discount)}`) : ""}
   <div class="total">${row("TOTAL", rp(d.total), true)}</div>
   <div class="divider"></div>
-  ${(d.payments || []).map((p) => row(esc(p.label), rp(p.amount), true)).join("")}
-  ${row("Uang Diterima", rp(d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0)), true)}
+  ${(d.payments || []).map((p) => row(esc(p.label), rp(p.amount))).join("")}
+  ${row("Uang Diterima", rp(d.amountPaid ?? (d.payments || []).reduce((acc, p) => acc + Number(p.amount || 0), 0)))}
   ${row("Kembalian", rp(d.change), true)}
-  ${(d.pointsEarned || 0) > 0 ? row("Poin Didapat", `+${d.pointsEarned} Poin`, true) : ""}
+  ${(d.pointsEarned || 0) > 0 ? row("Poin Didapat", `+${d.pointsEarned} Poin`) : ""}
   <div class="divider"></div>
   <div class="center muted">${esc(d.footer || "Terima kasih telah berbelanja di Septy Softlens!")}</div>
   <div class="center muted" style="margin-top:3px">Barang yang sudah dibeli tidak dapat ditukar/dikembalikan.</div>
@@ -137,7 +137,7 @@ function renderReceiptBodyHtml(d: ReceiptData): string {
 }
 
 function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix = ""): string {
-  const base = paper === 58 ? 10.5 : paper === 80 ? 11.5 : 12.5;
+  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
   const printWidth = paper === 58 ? 42 : paper === 80 ? 68 : 90;
   const p = scopePrefix ? `${scopePrefix} ` : "";
 
@@ -146,11 +146,11 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
     width: ${printWidth}mm;
     max-width: 100%;
     margin: 0 auto;
-    padding: 1mm 0.5mm 4mm 0.5mm;
+    padding: 1mm 0.5mm 6mm 0.5mm;
     font-family: "Consolas", "Lucida Console", "Courier New", monospace !important;
     font-size: ${base}px;
-    font-weight: 600;
-    line-height: 1.42;
+    font-weight: 400;
+    line-height: 1.45;
     word-break: break-word;
     overflow-wrap: break-word;
     text-align: left;
@@ -168,14 +168,14 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
   ${p}.center { text-align: center; }
   ${p}.bold { font-weight: 700; }
   ${p}.title { font-size: ${base + 3}px; font-weight: 700; line-height: 1.3; margin-bottom: 2px; }
-  ${p}.muted { font-size: ${base - 0.5}px; font-weight: 500; color: #000 !important; line-height: 1.35; }
-  ${p}.meta { font-size: ${base - 0.5}px; font-weight: 600; }
-  ${p}.divider { border-top: 1px solid #000; margin: 4.5px 0; width: 100%; height: 0; }
+  ${p}.muted { font-size: ${base - 0.5}px; font-weight: 400; color: #000 !important; line-height: 1.38; }
+  ${p}.meta { font-size: ${base - 0.5}px; font-weight: 400; }
+  ${p}.divider { border-top: 1px dashed #000; margin: 4.5px 0; width: 100%; height: 0; }
   ${p}.tbl { width: 100%; border-collapse: collapse; table-layout: auto; margin-bottom: 1.5px; break-inside: avoid; page-break-inside: avoid; }
-  ${p}.tbl td { padding: 0.5px 0; vertical-align: top; color: #000 !important; }
+  ${p}.tbl td { padding: 0.5px 0; vertical-align: top; color: #000 !important; font-weight: 400; }
   ${p}.tbl td.l { text-align: left; padding-right: 4px; word-break: break-word; }
   ${p}.tbl td.r { text-align: right; white-space: nowrap; }
-  ${p}.tbl.bold td { font-weight: 600; }
+  ${p}.tbl.bold td { font-weight: 700; }
   ${p}.item { margin-bottom: 4px; break-inside: avoid; page-break-inside: avoid; }
   ${p}.item .name { font-weight: 700; line-height: 1.32; word-break: break-word; margin-bottom: 0.5px; }
   ${p}.total .tbl td { font-size: ${base + 2}px; font-weight: 700; padding: 1.5px 0; }
@@ -187,7 +187,7 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
 
 export function buildReceiptHtml(d: ReceiptData, paper: PaperWidth = 58): string {
   const heightMm = calculateReceiptHeightMm(d, paper);
-  const base = paper === 58 ? 10.5 : paper === 80 ? 11.5 : 12.5;
+  const base = paper === 58 ? 11 : paper === 80 ? 12 : 13;
   const printWidth = paper === 58 ? 42 : paper === 80 ? 68 : 90;
 
   return `<!doctype html>

@@ -684,27 +684,10 @@ export default function RiwayatTransaksiPage() {
               </div>
 
               {/* Tips Cetak Rapi 58mm */}
-              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <p className="font-bold">💡 Struk Rapi Tanpa Putus-Putus (Printer USB):</p>
-                  {bridgePrinter ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      ● USB Raw Aktif: {bridgePrinter}
-                    </span>
-                  ) : (
-                    <a
-                      href="/Septy-Print-USB.bat"
-                      download="Septy-Print-USB.bat"
-                      className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
-                    >
-                      <Download className="h-3 w-3" /> Unduh Bridge Print USB (.bat)
-                    </a>
-                  )}
-                </div>
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
+                <p className="font-bold">💡 Setelan Cetak Dialog Chrome / Edge (58mm):</p>
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
-                  {bridgePrinter
-                    ? <>Bridge aktif! Klik <strong>2. USB / COM Direct</strong> untuk cetak ESC/POS murni langsung ke printer tanpa putus-putus.</>
-                    : <>Agar printer USB Windows mencetak teks ESC/POS standar tanpa putus-putus, unduh &amp; jalankan <strong>Bridge Print USB (.bat)</strong> sekali lalu cetak pakai <strong>2. USB / COM Direct</strong>.</>}
+                  Pilih printer <strong>RONGTA 58mm Series Printer</strong>, Paper size <strong>Printer 58(48) x 210 mm</strong>, Scale <strong>Actual size</strong>, Margins <strong>None</strong>, dan matikan <strong>Headers and footers</strong>.
                 </p>
               </div>
 
