@@ -169,11 +169,13 @@ function buildReceiptScopedCss(paper: PaperWidth, heightMm: number, scopePrefix 
   ${p}.bold { font-weight: 700; }
   ${p}.title { font-size: ${base + 3}px; font-weight: 700; line-height: 1.3; margin-bottom: 2px; }
   ${p}.muted { font-size: ${base - 0.5}px; font-weight: 400; color: #000 !important; line-height: 1.38; }
-  ${p}.meta { font-size: ${base - 0.5}px; font-weight: 400; }
+  ${p}.meta { font-size: ${paper === 58 ? 9.5 : base - 0.5}px; font-weight: 400; }
+  ${p}.meta .tbl td { font-size: ${paper === 58 ? 9.5 : base - 0.5}px; }
+  ${p}.meta .tbl td.l { white-space: nowrap; }
   ${p}.divider { border-top: 1px dashed #000; margin: 4.5px 0; width: 100%; height: 0; }
   ${p}.tbl { width: 100%; border-collapse: collapse; table-layout: auto; margin-bottom: 1.5px; break-inside: avoid; page-break-inside: avoid; }
   ${p}.tbl td { padding: 0.5px 0; vertical-align: top; color: #000 !important; font-weight: 400; }
-  ${p}.tbl td.l { text-align: left; padding-right: 4px; word-break: break-word; }
+  ${p}.tbl td.l { text-align: left; padding-right: 4px; overflow-wrap: break-word; }
   ${p}.tbl td.r { text-align: right; white-space: nowrap; }
   ${p}.tbl.bold td { font-weight: 700; }
   ${p}.item { margin-bottom: 4px; break-inside: avoid; page-break-inside: avoid; }
