@@ -1845,10 +1845,10 @@ export default function PosPage() {
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-3 text-xs space-y-1 text-amber-900 dark:text-amber-200">
                 <div className="font-bold flex items-center gap-1.5 text-amber-900 dark:text-amber-100">
                   <Zap className="h-4 w-4 text-amber-500 fill-amber-500 shrink-0" />
-                  Agar Struk 58mm Rapi &amp; Tidak Terpotong:
+                  Agar Struk 58mm Rapi &amp; Tidak Bertumpuk:
                 </div>
                 <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-                  Paling tajam: pakai <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong>. Jika pakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Margins: None</strong>, <strong>Scale: 100</strong>, dan pastikan mode printer Windows di <strong>Continuous / Receipt</strong>.
+                  Gunakan kertas baru &amp; klik <strong>1. Bluetooth</strong> atau <strong>2. USB / COM Direct</strong> (ESC/POS native, paling bersih). Jika memakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Scale: 100</strong>, <strong>Margins: None</strong>, tutup printer rapat, dan matikan <em>Enable bidirectional support</em> di Windows Printer Properties.
                 </p>
               </div>
 
@@ -1868,7 +1868,7 @@ export default function PosPage() {
                     className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-[11px] px-2.5 h-9" 
                     onClick={() => handlePrintSerial()}
                   >
-                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB Direct"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB / COM Direct"}
                   </Button>
                   <Button 
                     disabled={isPrinting}

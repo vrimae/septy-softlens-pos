@@ -672,9 +672,9 @@ export default function RiwayatTransaksiPage() {
 
               {/* Tips Cetak Rapi 58mm */}
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
-                <p className="font-bold">💡 Agar Struk 58mm Rapi &amp; Tidak Putus-Putus:</p>
+                <p className="font-bold">💡 Agar Struk 58mm Rapi &amp; Tidak Bertumpuk:</p>
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
-                  Gunakan <strong>1. Bluetooth</strong> atau <strong>2. USB Direct</strong> untuk teks printer paling tajam. Jika pakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Margins: None</strong>, <strong>Scale: 100</strong>, dan driver di mode <strong>Continuous/Receipt</strong>.
+                  Gunakan kertas baru &amp; klik <strong>1. Bluetooth</strong> atau <strong>2. USB / COM Direct</strong> (ESC/POS native, paling bersih). Jika memakai <strong>3. Dialog Chrome/Edge</strong>, set <strong>Scale: 100</strong>, <strong>Margins: None</strong>, dan matikan <em>Enable bidirectional support</em> di Windows Printer Properties.
                 </p>
               </div>
 
@@ -700,7 +700,7 @@ export default function RiwayatTransaksiPage() {
                     }}
                     className="flex-1 min-w-[120px] shrink-0 whitespace-nowrap border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 font-bold text-[11px] px-2.5 h-9"
                   >
-                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB Direct"}
+                    <Printer className="h-3.5 w-3.5 mr-1 shrink-0 text-emerald-600" /> {isSerialPrinting ? "Mencetak..." : "2. USB / COM Direct"}
                   </Button>
                   <Button
                     disabled={isPrinting}
