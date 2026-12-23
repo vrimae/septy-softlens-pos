@@ -1,10 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type } from "lucide-react";
+import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
+import { useAuth } from "@/components/providers/auth-provider";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId } from "@/lib/supabase/db";
 import { auditService } from "@/lib/services/audit.service";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -252,6 +254,8 @@ function extractProductFromRow(row: any, discountGold = 3000, discountVip = 5000
 }
 
 export default function ProductsPage() {
+  const { role } = useAuth();
+  const isOwner = role === "owner";
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -1232,6 +1236,18 @@ export default function ProductsPage() {
           >
             <Zap className="h-4 w-4 mr-1.5 text-amber-500" /> Sinkron Harga Member
           </Button>
+          {isOwner && (
+            <Link href="/laporan-hpp" className="flex-1 sm:flex-none">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 font-semibold shadow-sm h-11 justify-center"
+                title="Buka Laporan HPP & Laba Khusus Owner"
+              >
+                <Calculator className="h-4 w-4 mr-1.5 text-blue-600" /> Lihat HPP Owner
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -1390,6 +1406,17 @@ export default function ProductsPage() {
                     <div className="font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                       Rp {Number(p.price_regular || 0).toLocaleString('id-ID')}
                     </div>
+                    {isOwner && (
+                      <div className="mt-1">
+                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                          Number(p.cost_price || 0) > 0
+                            ? "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
+                            : "bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+                        }`}>
+                          HPP: Rp {Number(p.cost_price || 0).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                    )}
                     {(Number(p.price_gold || 0) > 0 || Number(p.price_vip || 0) > 0) ? (
                       <div className="flex flex-wrap items-center gap-1 mt-1 text-[10px]">
                         {Number(p.price_gold || 0) > 0 && (

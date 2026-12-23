@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { TrendingUp, PackageSearch, Wallet, AlertTriangle, Truck, ArrowUpRight, ArrowDownRight, ShieldCheck } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
@@ -93,6 +94,9 @@ export default function OwnerDashboardPage() {
           </div>
           <p className="text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">Nilai Aset Stok (HPP)</p>
           <h3 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Rp {asetStok.toLocaleString('id-ID')}</h3>
+          <Link href="/laporan-hpp" className="inline-block mt-2 text-xs font-bold text-blue-600 hover:text-blue-700 hover:underline">
+            Lihat Rincian HPP &amp; Laba Barang &rarr;
+          </Link>
         </Card>
 
         <Card className="rounded-2xl border-gray-100 dark:border-gray-800/50 shadow-sm overflow-hidden p-6 hover:shadow-sm transition-shadow">

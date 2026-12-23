@@ -1,0 +1,154 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  aggregateSalesByProduct,
+  buildCatalogHppRows,
+  summarizeCatalogHppRows,
+  summarizeHppSalesRows,
+} from "../hpp-report.ts";
+import type { HppProductRecord, HppSaleRecord } from "../hpp-report.ts";
+
+const sampleProducts: HppProductRecord[] = [
+  {
+    id: "p1",
+    product_code: "ey-0005",
+    name: "Eyelash Jastelle",
+    brand: "Jastelle",
+    type: "Lash",
+    color: "Natural",
+    sku: "SKU-EY05",
+    cost_price: 20999,
+    price_regular: 25000,
+    price_gold: 22000,
+    price_vip: 20000,
+    stock_global: 58,
+    min_stock: 5,
+    categories: { name: "Eyelash" },
+  },
+  {
+    id: "p2",
+    product_code: "sf-0001",
+    name: "Ice n8",
+    cost_price: 33000,
+    price_regular: 45000,
+    price_gold: 42000,
+    price_vip: 40000,
+    stock_global: 11,
+    min_stock: 3,
+    categories: { name: "Softlens" },
+  },
+  {
+    id: "p3",
+    product_code: "ak-0001",
+    name: "Pinset Gratis HPP 0",
+    cost_price: 0,
+    price_regular: 12000,
+    stock_global: 10,
+    categories: { name: "Aksesoris" },
+  },
+];
+
+test("aggregateSalesByProduct groups sold items, applies cost_at_sale fallback, discounts, and computes exact profit", () => {
+  const map = new Map(sampleProducts.map((p) => [p.id, p]));
+  const sales: HppSaleRecord[] = [
+    {
+      id: "s1",
+      status: "COMPLETED",
+      discount_amount: 0,
+      created_at: "2026-12-23T10:00:00Z",
+      sale_items: [
+        {
+          product_id: "p1",
+          qty: 2,
+          price_at_sale: 25000,
+          cost_at_sale: 20999,
+          discount_item: 0,
+          subtotal: 50000,
+        },
+        {
+          product_id: "p2",
+          qty: 1,
+          price_at_sale: 45000,
+          cost_at_sale: 0, // fallback to master cost_price 33000
+          discount_item: 0,
+          subtotal: 45000,
+        },
+      ],
+    },
+    {
+      id: "s2",
+      status: "COMPLETED",
+      discount_amount: 10000, // promo discount causing loss on p1 if large enough
+      created_at: "2026-12-23T11:00:00Z",
+      sale_items: [
+        {
+          product_id: "p1",
+          qty: 1,
+          price_at_sale: 25000,
+          cost_at_sale: 20999,
+          discount_item: 0,
+          subtotal: 25000,
+        },
+      ],
+    },
+    {
+      id: "s3_cancelled",
+      status: "CANCELLED",
+      discount_amount: 0,
+      created_at: "2026-12-23T12:00:00Z",
+      sale_items: [
+        {
+          product_id: "p2",
+          qty: 5,
+          price_at_sale: 45000,
+          cost_at_sale: 33000,
+          subtotal: 225000,
+        },
+      ],
+    },
+  ];
+
+  const rows = aggregateSalesByProduct(sales, map);
+  assert.equal(rows.length, 2);
+
+  const p1 = rows.find((r) => r.productId === "p1")!;
+  assert.equal(p1.qtySold, 3);
+  assert.equal(p1.penjualan, 75000);
+  assert.equal(p1.modalHpp, 62997);
+  assert.equal(p1.diskon, 10000);
+  assert.equal(p1.laba, 75000 - 62997 - 10000); // 2003
+  assert.equal(p1.transactionCount, 2);
+  assert.equal(p1.brand, "Jastelle");
+
+  const p2 = rows.find((r) => r.productId === "p2")!;
+  assert.equal(p2.qtySold, 1);
+  assert.equal(p2.modalHpp, 33000); // fallback from product cost_price worked
+  assert.equal(p2.laba, 12000);
+
+  const summary = summarizeHppSalesRows(rows);
+  assert.equal(summary.totalQty, 4);
+  assert.equal(summary.totalPenjualan, 120000);
+  assert.equal(summary.totalModal, 95997);
+  assert.equal(summary.totalDiskon, 10000);
+  assert.equal(summary.totalLaba, 14003);
+});
+
+test("buildCatalogHppRows and summarizeCatalogHppRows compute margins and asset value accurately", () => {
+  const catalog = buildCatalogHppRows(sampleProducts);
+  assert.equal(catalog.length, 3);
+
+  const p1 = catalog.find((c) => c.id === "p1")!;
+  assert.equal(p1.unitHpp, 20999);
+  assert.equal(p1.marginRegRp, 4001);
+  assert.equal(p1.stockAssetHpp, 58 * 20999);
+  assert.equal(p1.hasZeroHpp, false);
+
+  const p3 = catalog.find((c) => c.id === "p3")!;
+  assert.equal(p3.hasZeroHpp, true);
+
+  const sum = summarizeCatalogHppRows(catalog);
+  assert.equal(sum.totalSku, 3);
+  assert.equal(sum.totalStock, 58 + 11 + 10);
+  assert.equal(sum.totalAssetHpp, 58 * 20999 + 11 * 33000);
+  assert.equal(sum.zeroHppCount, 1);
+});

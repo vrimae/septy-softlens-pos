@@ -20,7 +20,8 @@ import {
   ShieldCheck,
   MonitorPlay,
   Sparkles,
-  Check
+  Check,
+  Calculator
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
@@ -77,7 +78,7 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
     if (pathname.includes('/purchases') || pathname.includes('/suppliers') || pathname.includes('/slow-moving') || pathname.includes('/warehouse') || pathname.includes('/restock')) {
       setOpenMenus(prev => ({ ...prev, gudang: true }));
     }
-    if (pathname.includes('/cashflow') || pathname.includes('/laporan-utama') || pathname.includes('/reports')) {
+    if (pathname.includes('/cashflow') || pathname.includes('/laporan-utama') || pathname.includes('/laporan-hpp') || pathname.includes('/reports')) {
       setOpenMenus(prev => ({ ...prev, keuangan: true }));
     }
     if (pathname.includes('/users') || pathname.includes('/settings') || pathname.includes('/audit-trail') || pathname.includes('/superadmin') || pathname.includes('/ai-insights')) {
@@ -121,6 +122,7 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
     '/ai-insights': 'Insight AI Owner',
     '/cashflow': 'Buku Kas',
     '/laporan-utama': 'Laporan ERP',
+    '/laporan-hpp': 'Laporan HPP',
     '/reports': 'Laporan ERP',
     '/users': 'Manajemen User',
     '/settings': 'Manajemen Sistem',
@@ -145,8 +147,8 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
     if (role === 'owner') return true;
     if (loadingPerms) return false; // wait for fetch
     
-    // Hardcode: Owner dashboard, approvals, ai insights, dan audit-trail strictly owner only
-    if (['/owner-dashboard', '/approvals', '/ai-insights', '/audit-trail'].includes(href)) {
+    // Hardcode: Owner dashboard, approvals, ai insights, laporan-hpp, dan audit-trail strictly owner only
+    if (['/owner-dashboard', '/approvals', '/ai-insights', '/audit-trail', '/laporan-hpp'].includes(href)) {
       return false; // Nobody except owner can see these
     }
 
@@ -199,6 +201,7 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
       children: [
         { title: 'Buku Kas', href: '/cashflow' },
         { title: 'Laporan Utama', href: '/laporan-utama' },
+        { title: 'Laporan HPP & Laba', href: '/laporan-hpp' },
         { title: 'Laporan (Lama)', href: '/reports' },
       ].filter(c => hasAccess(c.href))
     },
@@ -305,6 +308,20 @@ export function Sidebar({ isMobile }: { isMobile?: boolean }) {
                     <MonitorPlay className="h-4 w-4" />
                   </div>
                   Dashboard Utama
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/laporan-hpp"
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-colors",
+                    pathname === '/laporan-hpp' ? "bg-[#f0f4ff] dark:bg-blue-900/20 text-slate-900 dark:text-slate-100" : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#2a303c] dark:bg-[#1e2329]"
+                  )}
+                >
+                  <div className={cn("p-1.5 rounded-md", pathname === '/laporan-hpp' ? "bg-slate-900 text-white shadow-sm" : "bg-gray-50 dark:bg-[#1e2329] text-gray-500 dark:text-gray-400")}>
+                    <Calculator className="h-4 w-4" />
+                  </div>
+                  Laporan HPP &amp; Laba
                 </Link>
               </li>
             </ul>

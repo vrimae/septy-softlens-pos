@@ -1,0 +1,359 @@
+// ==============================================================================
+// HPP & PRODUCT PROFITABILITY REPORT HELPERS
+// Pure aggregation & calculation utilities for Owner-only HPP reporting.
+// Formula matches retail accounting standard:
+//   Modal (HPP) = sum(qty * unit_hpp)
+//   Laba        = Penjualan - Modal (HPP) - Diskon
+// ==============================================================================
+
+export interface HppProductRecord {
+  id: string;
+  product_code?: string | null;
+  name?: string | null;
+  brand?: string | null;
+  type?: string | null;
+  color?: string | null;
+  sku?: string | null;
+  cost_price?: number | string | null;
+  price_regular?: number | string | null;
+  price_gold?: number | string | null;
+  price_vip?: number | string | null;
+  stock_global?: number | string | null;
+  min_stock?: number | string | null;
+  expiry_date?: string | null;
+  category_id?: string | null;
+  is_active?: boolean | null;
+  categories?: { name?: string | null } | { name?: string | null }[] | null;
+  branch_id?: string | null;
+}
+
+const getCategoryName = (cats: HppProductRecord["categories"]): string => {
+  if (!cats) return "Umum";
+  if (Array.isArray(cats)) return cats[0]?.name || "Umum";
+  return cats.name || "Umum";
+};
+
+export interface HppSaleItemRecord {
+  id?: string;
+  product_id?: string | null;
+  qty?: number | string | null;
+  price?: number | string | null;
+  price_at_sale?: number | string | null;
+  cost_at_sale?: number | string | null;
+  discount_item?: number | string | null;
+  subtotal?: number | string | null;
+  products?: HppProductRecord | HppProductRecord[] | null;
+}
+
+export interface HppSaleRecord {
+  id: string;
+  receipt_number?: string | null;
+  invoice_number?: string | null;
+  status?: string | null;
+  branch_id?: string | null;
+  subtotal?: number | string | null;
+  discount?: number | string | null;
+  discount_amount?: number | string | null;
+  total_amount?: number | string | null;
+  created_at: string;
+  sale_items?: HppSaleItemRecord[] | null;
+}
+
+export interface HppSalesProductRow {
+  key: string;
+  productId: string | null;
+  productCode: string;
+  name: string;
+  categoryName: string;
+  brand: string;
+  type: string;
+  color: string;
+  sku: string;
+  expiryDate: string | null;
+  stockGlobal: number;
+  minStock: number;
+  unitHppCurrent: number;
+  avgUnitHppSold: number;
+  avgSellPrice: number;
+  priceRegular: number;
+  priceGold: number;
+  priceVip: number;
+  qtySold: number;
+  penjualan: number;
+  modalHpp: number;
+  diskon: number;
+  laba: number;
+  marginPercent: number;
+  transactionCount: number;
+  hasZeroHpp: boolean;
+}
+
+export interface HppSalesSummary {
+  totalSku: number;
+  totalQty: number;
+  totalPenjualan: number;
+  totalModal: number;
+  totalDiskon: number;
+  totalLaba: number;
+  avgMarginPercent: number;
+}
+
+export interface HppCatalogProductRow {
+  id: string;
+  productCode: string;
+  name: string;
+  categoryName: string;
+  brand: string;
+  type: string;
+  color: string;
+  sku: string;
+  expiryDate: string | null;
+  stockGlobal: number;
+  minStock: number;
+  unitHpp: number;
+  priceRegular: number;
+  priceGold: number;
+  priceVip: number;
+  marginRegRp: number;
+  marginRegPercent: number;
+  marginGoldRp: number;
+  marginVipRp: number;
+  stockAssetHpp: number;
+  potentialRevenueReg: number;
+  hasZeroHpp: boolean;
+}
+
+export interface HppCatalogSummary {
+  totalSku: number;
+  totalStock: number;
+  totalAssetHpp: number;
+  totalPotentialRevenue: number;
+  zeroHppCount: number;
+  lowMarginCount: number;
+}
+
+const toNum = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/**
+ * Aggregates completed sales line items per product with accurate HPP,
+ * item + proportional invoice discounts, and profit (Laba = Penjualan - Modal - Diskon).
+ */
+export function aggregateSalesByProduct(
+  salesRows: HppSaleRecord[],
+  productMap?: Map<string, HppProductRecord>
+): HppSalesProductRow[] {
+  const agg = new Map<
+    string,
+    HppSalesProductRow & { _saleIds: Set<string> }
+  >();
+
+  for (const sale of salesRows || []) {
+    const status = (sale.status || "COMPLETED").toUpperCase();
+    if (status === "CANCELLED" || status === "VOID") continue;
+
+    const items = sale.sale_items || [];
+    if (items.length === 0) continue;
+
+    const saleLevelDiscount = Math.max(
+      toNum(sale.discount_amount),
+      toNum(sale.discount)
+    );
+    const grossSumFromItems = items.reduce((sum, it) => {
+      const qty = toNum(it.qty);
+      const unitPrice = toNum(it.price_at_sale) || toNum(it.price);
+      const lineSub = toNum(it.subtotal) || qty * unitPrice;
+      return sum + Math.max(0, lineSub);
+    }, 0);
+
+    for (const item of items) {
+      const qty = toNum(item.qty);
+      if (qty <= 0) continue;
+
+      const rawJoined = item.products;
+      const joinedProd = Array.isArray(rawJoined) ? rawJoined[0] : rawJoined || undefined;
+      const mappedProd =
+        item.product_id && productMap ? productMap.get(item.product_id) : undefined;
+      const prod = mappedProd || joinedProd;
+
+      const productId = item.product_id || prod?.id || null;
+      const productCode = (prod?.product_code || "-").trim() || "-";
+      const name = (prod?.name || "Produk").trim() || "Produk";
+      const key = productId || `${productCode}::${name}`;
+
+      const unitSell = toNum(item.price_at_sale) || toNum(item.price) || toNum(prod?.price_regular);
+      const linePenjualan = toNum(item.subtotal) || qty * unitSell;
+
+      const costAtSale = toNum(item.cost_at_sale);
+      const masterCost = toNum(prod?.cost_price);
+      const unitCost = costAtSale > 0 ? costAtSale : masterCost;
+      const lineModal = qty * unitCost;
+
+      const itemDiscount = Math.max(0, toNum(item.discount_item));
+      const allocatedSaleDiscount =
+        saleLevelDiscount > 0 && grossSumFromItems > 0
+          ? (linePenjualan / grossSumFromItems) * saleLevelDiscount
+          : 0;
+      const lineDiskon = itemDiscount + allocatedSaleDiscount;
+
+      let entry = agg.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          productId,
+          productCode,
+          name,
+          categoryName: getCategoryName(prod?.categories),
+          brand: prod?.brand || "",
+          type: prod?.type || "",
+          color: prod?.color || "",
+          sku: prod?.sku || "",
+          expiryDate: prod?.expiry_date || null,
+          stockGlobal: toNum(prod?.stock_global),
+          minStock: toNum(prod?.min_stock),
+          unitHppCurrent: masterCost > 0 ? masterCost : unitCost,
+          avgUnitHppSold: 0,
+          avgSellPrice: 0,
+          priceRegular: toNum(prod?.price_regular),
+          priceGold: toNum(prod?.price_gold),
+          priceVip: toNum(prod?.price_vip),
+          qtySold: 0,
+          penjualan: 0,
+          modalHpp: 0,
+          diskon: 0,
+          laba: 0,
+          marginPercent: 0,
+          transactionCount: 0,
+          hasZeroHpp: unitCost <= 0,
+          _saleIds: new Set<string>(),
+        };
+        agg.set(key, entry);
+      }
+
+      entry.qtySold += qty;
+      entry.penjualan += linePenjualan;
+      entry.modalHpp += lineModal;
+      entry.diskon += lineDiskon;
+      if (unitCost <= 0) entry.hasZeroHpp = true;
+      entry._saleIds.add(sale.id);
+    }
+  }
+
+  const result: HppSalesProductRow[] = [];
+  for (const row of agg.values()) {
+    const netSales = row.penjualan - row.diskon;
+    const laba = netSales - row.modalHpp;
+    const marginPercent = netSales > 0 ? (laba / netSales) * 100 : 0;
+    const avgUnitHppSold = row.qtySold > 0 ? row.modalHpp / row.qtySold : row.unitHppCurrent;
+    const avgSellPrice = row.qtySold > 0 ? row.penjualan / row.qtySold : row.priceRegular;
+
+    const { _saleIds, ...cleanRow } = row;
+    result.push({
+      ...cleanRow,
+      avgUnitHppSold,
+      avgSellPrice,
+      laba,
+      marginPercent,
+      transactionCount: _saleIds.size,
+      hasZeroHpp: cleanRow.modalHpp <= 0 && cleanRow.unitHppCurrent <= 0,
+    });
+  }
+
+  return result.sort((a, b) => b.penjualan - a.penjualan || a.name.localeCompare(b.name));
+}
+
+export function summarizeHppSalesRows(rows: HppSalesProductRow[]): HppSalesSummary {
+  let totalQty = 0;
+  let totalPenjualan = 0;
+  let totalModal = 0;
+  let totalDiskon = 0;
+  let totalLaba = 0;
+
+  for (const r of rows) {
+    totalQty += r.qtySold;
+    totalPenjualan += r.penjualan;
+    totalModal += r.modalHpp;
+    totalDiskon += r.diskon;
+    totalLaba += r.laba;
+  }
+
+  const netSales = totalPenjualan - totalDiskon;
+  const avgMarginPercent = netSales > 0 ? (totalLaba / netSales) * 100 : 0;
+
+  return {
+    totalSku: rows.length,
+    totalQty,
+    totalPenjualan,
+    totalModal,
+    totalDiskon,
+    totalLaba,
+    avgMarginPercent,
+  };
+}
+
+export function buildCatalogHppRows(products: HppProductRecord[]): HppCatalogProductRow[] {
+  return (products || []).map((p) => {
+    const unitHpp = toNum(p.cost_price);
+    const priceRegular = toNum(p.price_regular);
+    const priceGold = toNum(p.price_gold);
+    const priceVip = toNum(p.price_vip);
+    const stockGlobal = toNum(p.stock_global);
+
+    const marginRegRp = priceRegular - unitHpp;
+    const marginRegPercent = priceRegular > 0 ? (marginRegRp / priceRegular) * 100 : 0;
+    const marginGoldRp = (priceGold > 0 ? priceGold : priceRegular) - unitHpp;
+    const marginVipRp = (priceVip > 0 ? priceVip : priceRegular) - unitHpp;
+
+    return {
+      id: p.id,
+      productCode: p.product_code || "-",
+      name: p.name || "Produk",
+      categoryName: getCategoryName(p.categories),
+      brand: p.brand || "",
+      type: p.type || "",
+      color: p.color || "",
+      sku: p.sku || "",
+      expiryDate: p.expiry_date || null,
+      stockGlobal,
+      minStock: toNum(p.min_stock),
+      unitHpp,
+      priceRegular,
+      priceGold,
+      priceVip,
+      marginRegRp,
+      marginRegPercent,
+      marginGoldRp,
+      marginVipRp,
+      stockAssetHpp: Math.max(0, stockGlobal) * unitHpp,
+      potentialRevenueReg: Math.max(0, stockGlobal) * priceRegular,
+      hasZeroHpp: unitHpp <= 0,
+    };
+  });
+}
+
+export function summarizeCatalogHppRows(rows: HppCatalogProductRow[]): HppCatalogSummary {
+  let totalStock = 0;
+  let totalAssetHpp = 0;
+  let totalPotentialRevenue = 0;
+  let zeroHppCount = 0;
+  let lowMarginCount = 0;
+
+  for (const r of rows) {
+    totalStock += Math.max(0, r.stockGlobal);
+    totalAssetHpp += r.stockAssetHpp;
+    totalPotentialRevenue += r.potentialRevenueReg;
+    if (r.hasZeroHpp) zeroHppCount += 1;
+    else if (r.marginRegPercent < 15) lowMarginCount += 1;
+  }
+
+  return {
+    totalSku: rows.length,
+    totalStock,
+    totalAssetHpp,
+    totalPotentialRevenue,
+    zeroHppCount,
+    lowMarginCount,
+  };
+}
