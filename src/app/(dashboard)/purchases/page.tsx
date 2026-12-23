@@ -7,7 +7,7 @@ import { Plus, Printer, RefreshCw, Trash2, Search } from "lucide-react";
 import { ReceiptDocument } from "@/lib/receipt";
 import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, friendlyError } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, friendlyError, notifyErpDataChanged } from "@/lib/supabase/db";
 import {
   Dialog,
   DialogContent,
@@ -185,6 +185,7 @@ export default function PurchasesPage() {
 
       setIsModalOpen(false);
       fetchPurchases();
+      notifyErpDataChanged('purchases');
       alert("Pembelian berhasil dicatat dan stok bertambah!");
     } catch (err: any) {
       alert(friendlyError(err));

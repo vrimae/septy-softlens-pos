@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth } from "@/components/providers/auth-provider";
-import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, notifyErpDataChanged } from "@/lib/supabase/db";
 import { auditService } from "@/lib/services/audit.service";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import * as XLSX from "xlsx";
@@ -1074,6 +1074,7 @@ export default function ProductsPage() {
       unwrap(await supabase.from('products').update(payload).eq('id', id));
       auditService.log("HAPUS_BARANG", { tableName: "products", recordId: id });
       fetchProducts();
+      notifyErpDataChanged('products');
     } catch (err) {
       alert(friendlyError(err));
     }
@@ -1164,6 +1165,7 @@ export default function ProductsPage() {
       setIsModalOpen(false);
       await fetchProducts();
       await globalMutate('pos_products');
+      notifyErpDataChanged('products');
       showToast("Barang berhasil disimpan");
     } catch (err: any) {
       alert(friendlyError(err));
@@ -1197,6 +1199,7 @@ export default function ProductsPage() {
       setAdjustQty("");
       setAdjustNote("");
       fetchProducts();
+      notifyErpDataChanged('products');
     } catch (err: any) {
       alert(friendlyError(err));
     } finally {

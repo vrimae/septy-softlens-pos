@@ -4,41 +4,90 @@
 // ==============================================================================
 
 import { supabase } from '@/lib/supabase/client';
+import { fetchAllPages } from '@/lib/supabase/db';
+import { aggregateSalesByProduct, HppSaleRecord, summarizeHppSalesRows } from '@/lib/hpp-report';
 
 export const reportsService = {
   /**
    * Mengambil metrik ringkasan dashboard owner (omzet, profit, transaksi)
+   * Dihitung dari tabel sales & sale_items (terisolasi RLS per toko) agar 100% sinkron dengan Laporan HPP.
    */
-  async getDashboardMetrics() {
+  async getDashboardMetrics(options?: {
+    startDate?: string;
+    endDate?: string;
+    branchId?: string | null;
+  }) {
     try {
-      const { data, error } = await supabase.rpc('get_owner_dashboard_metrics');
-      if (error) {
-        console.warn('Fallback metrics query due to RPC note:', error.message);
-        // Fallback aggregation if RPC is still warming up
-        const { data: sales } = await supabase
+      const startIso = options?.startDate
+        ? new Date(`${options.startDate}T00:00:00`).toISOString()
+        : '';
+      const endIso = options?.endDate
+        ? new Date(`${options.endDate}T23:59:59.999`).toISOString()
+        : '';
+
+      const salesRows = await fetchAllPages<
+        HppSaleRecord & { payment_method?: string | null; branch_id?: string | null }
+      >((from, to) => {
+        let query = supabase
           .from('sales')
-          .select('total_amount, total_cost, subtotal, discount_amount, payment_method')
-          .eq('status', 'COMPLETED');
+          .select(
+            `id, status, branch_id, subtotal, discount, discount_amount, total_amount, payment_method, created_at,
+             sale_items(
+               id, product_id, qty, price, price_at_sale, cost_at_sale, discount_item, subtotal,
+               products(id, product_code, name, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock)
+             )`
+          )
+          .order('created_at', { ascending: false })
+          .range(from, to);
 
-        const gross_sales = sales?.reduce((s, x) => s + Number(x.total_amount || 0), 0) || 0;
-        const cogs = sales?.reduce((s, x) => s + Number(x.total_cost || 0), 0) || 0;
-        const gross_profit = gross_sales - cogs;
-        const total_transactions = sales?.length || 0;
+        if (options?.branchId) {
+          query = query.eq('branch_id', options.branchId);
+        }
+        if (startIso) {
+          query = query.gte('created_at', startIso);
+        }
+        if (endIso) {
+          query = query.lte('created_at', endIso);
+        }
+        return query as any;
+      });
 
-        return {
-          gross_sales,
-          cogs,
-          gross_profit,
-          operating_expenses: 0,
-          net_profit: gross_profit,
-          total_transactions,
-          avg_basket_size: total_transactions > 0 ? gross_sales / total_transactions : 0,
-          total_items_sold: 0,
-          cash_collected: gross_sales,
-          non_cash_collected: 0,
-        };
+      const validSales = salesRows.filter((s) => {
+        const st = (s.status || 'COMPLETED').toUpperCase();
+        return !['CANCELLED', 'VOID', 'RETURNED', 'REFUNDED', 'FAILED', 'HOLD', 'PENDING'].includes(st);
+      });
+
+      const productRows = aggregateSalesByProduct(validSales);
+      const summary = summarizeHppSalesRows(productRows);
+
+      const gross_sales = summary.totalPenjualan - summary.totalDiskon;
+      const cogs = summary.totalModal;
+      const gross_profit = summary.totalLaba;
+      const total_transactions = validSales.length;
+
+      let cash_collected = 0;
+      let non_cash_collected = 0;
+      for (const s of validSales) {
+        const amt = Number(s.total_amount || 0);
+        if ((s.payment_method || 'TUNAI').toUpperCase() === 'TUNAI') {
+          cash_collected += amt;
+        } else {
+          non_cash_collected += amt;
+        }
       }
-      return data;
+
+      return {
+        gross_sales,
+        cogs,
+        gross_profit,
+        operating_expenses: 0,
+        net_profit: gross_profit,
+        total_transactions,
+        avg_basket_size: total_transactions > 0 ? gross_sales / total_transactions : 0,
+        total_items_sold: summary.totalQty,
+        cash_collected,
+        non_cash_collected,
+      };
     } catch (err: any) {
       console.error('getDashboardMetrics exception:', err);
       return {

@@ -21,6 +21,7 @@ import {
   Calendar,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
+import { fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -43,11 +44,17 @@ import {
 } from "@/lib/hpp-report";
 
 type ActiveTab = "sales" | "catalog";
-type PeriodPreset = "all" | "today" | "7d" | "30d" | "custom";
+type PeriodPreset = "all" | "today" | "7d" | "30d" | "month" | "custom";
 type SortField = "penjualan" | "qty" | "modal" | "laba" | "margin" | "name" | "stock";
 
-function formatRp(value: number): string {
+function cleanFloat(value: number): number {
   const num = Number(value) || 0;
+  const rounded = Math.round(num * 100) / 100;
+  return Math.abs(rounded - Math.round(rounded)) < 0.005 ? Math.round(rounded) : rounded;
+}
+
+function formatRp(value: number): string {
+  const num = cleanFloat(value);
   const abs = Math.abs(num);
   const formatted = abs.toLocaleString("id-ID", {
     minimumFractionDigits: Number.isInteger(abs) ? 0 : 2,
@@ -57,7 +64,7 @@ function formatRp(value: number): string {
 }
 
 function formatNumber(value: number): string {
-  const num = Number(value) || 0;
+  const num = cleanFloat(value);
   return num.toLocaleString("id-ID", {
     minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
     maximumFractionDigits: 2,
@@ -89,6 +96,8 @@ export default function LaporanHppPage() {
   const [products, setProducts] = useState<HppProductRecord[]>([]);
   const [sales, setSales] = useState<HppSaleRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [detailModalData, setDetailModalData] = useState<{
     productCode: string;
     name: string;
@@ -130,66 +139,110 @@ export default function LaporanHppPage() {
       start.setDate(start.getDate() - 29);
       setStartDate(toLocalDateStr(start));
       setEndDate(toLocalDateStr(now));
+    } else if (preset === "month") {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setStartDate(toLocalDateStr(start));
+      setEndDate(toLocalDateStr(now));
     } else if (preset === "all") {
       setStartDate("");
       setEndDate("");
     }
   };
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent: boolean = false) => {
     if (role !== "owner") return;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
+    setSyncError(null);
     try {
-      let prodQuery = supabase
-        .from("products")
-        .select(
-          "id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, category_id, branch_id, categories(name)"
-        )
-        .is("deleted_at", null)
-        .order("name");
+      // Konversi batas tanggal lokal (mis. WIB +07:00) ke ISO UTC agar selaras dengan timestamptz DB.
+      const startIso = startDate ? new Date(`${startDate}T00:00:00`).toISOString() : "";
+      const endIso = endDate ? new Date(`${endDate}T23:59:59.999`).toISOString() : "";
 
-      if (!scopeAllBranches && activeBranch?.id) {
-        prodQuery = prodQuery.eq("branch_id", activeBranch.id);
-      }
+      const [prodRows, salesRows] = await Promise.all([
+        fetchAllPages<HppProductRecord>((from, to) => {
+          let prodQuery = supabase
+            .from("products")
+            .select(
+              "id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, category_id, branch_id, categories(name)"
+            )
+            .is("deleted_at", null)
+            .order("name")
+            .range(from, to);
 
-      let salesQuery = supabase
-        .from("sales")
-        .select(
-          `id, receipt_number, invoice_number, status, branch_id, subtotal, discount, discount_amount, total_amount, created_at,
-           sale_items(
-             id, product_id, qty, price, price_at_sale, cost_at_sale, discount_item, subtotal,
-             products(id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))
-           )`
-        )
-        .order("created_at", { ascending: false });
+          if (!scopeAllBranches && activeBranch?.id) {
+            prodQuery = prodQuery.or(`branch_id.eq.${activeBranch.id},branch_id.is.null`);
+          }
+          return prodQuery as any;
+        }),
+        fetchAllPages<HppSaleRecord>((from, to) => {
+          let salesQuery = supabase
+            .from("sales")
+            .select(
+              `id, receipt_number, invoice_number, status, branch_id, subtotal, discount, discount_amount, total_amount, created_at,
+               sale_items(
+                 id, product_id, qty, price, price_at_sale, cost_at_sale, discount_item, subtotal,
+                 products(id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))
+               )`
+            )
+            .order("created_at", { ascending: false })
+            .range(from, to);
 
-      if (!scopeAllBranches && activeBranch?.id) {
-        salesQuery = salesQuery.eq("branch_id", activeBranch.id);
-      }
-      if (startDate) {
-        salesQuery = salesQuery.gte("created_at", `${startDate}T00:00:00`);
-      }
-      if (endDate) {
-        salesQuery = salesQuery.lte("created_at", `${endDate}T23:59:59.999`);
-      }
+          if (!scopeAllBranches && activeBranch?.id) {
+            salesQuery = salesQuery.eq("branch_id", activeBranch.id);
+          }
+          if (startIso) {
+            salesQuery = salesQuery.gte("created_at", startIso);
+          }
+          if (endIso) {
+            salesQuery = salesQuery.lte("created_at", endIso);
+          }
+          return salesQuery as any;
+        }),
+      ]);
 
-      const [prodRes, salesRes] = await Promise.all([prodQuery, salesQuery]);
-      if (prodRes.error) throw prodRes.error;
-      if (salesRes.error) throw salesRes.error;
-
-      setProducts((prodRes.data || []) as unknown as HppProductRecord[]);
-      setSales((salesRes.data || []) as unknown as HppSaleRecord[]);
-    } catch (err) {
+      setProducts(prodRows);
+      setSales(salesRows);
+      setLastSyncedAt(new Date());
+    } catch (err: any) {
       console.error("Gagal memuat laporan HPP:", err);
+      setSyncError(err?.message || "Gagal menyinkronkan data dari server.");
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, [role, scopeAllBranches, activeBranch?.id, startDate, endDate]);
 
   useEffect(() => {
     if (!authLoading && role === "owner") {
-      fetchData();
+      fetchData(false);
     }
+  }, [authLoading, role, fetchData]);
+
+  // Sinkronisasi otomatis saat kembali ke tab/halaman atau saat modul lain (POS/Produk/Pembelian) mengubah data
+  useEffect(() => {
+    if (authLoading || role !== "owner") return;
+
+    const handleFocus = () => fetchData(true);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") fetchData(true);
+    };
+
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    const unsubscribeSync = subscribeErpDataChanges(() => fetchData(true));
+
+    const channel = supabase
+      .channel("laporan-hpp-realtime")
+      .on("postgres_changes", { event: "*", schema: "public", table: "sales" }, () => fetchData(true))
+      .on("postgres_changes", { event: "*", schema: "public", table: "sale_items" }, () => fetchData(true))
+      .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => fetchData(true))
+      .subscribe();
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      unsubscribeSync();
+      supabase.removeChannel(channel);
+    };
   }, [authLoading, role, fetchData]);
 
   const productMap = useMemo(() => {
@@ -399,8 +452,16 @@ export default function LaporanHppPage() {
       {/* Header Banner (Khusus Owner) */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[11px] font-bold mb-2">
-            <ShieldCheck className="h-3.5 w-3.5" /> Khusus Owner • Rahasia HPP &amp; Laba
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[11px] font-bold">
+              <ShieldCheck className="h-3.5 w-3.5" /> Khusus Owner • Rahasia HPP &amp; Laba
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              {lastSyncedAt
+                ? `Tersinkron otomatis • ${lastSyncedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+                : "Menyinkronkan data..."}
+            </div>
           </div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 tracking-normal">
             Laporan HPP &amp; Laba Produk
@@ -408,6 +469,11 @@ export default function LaporanHppPage() {
           <p className="text-gray-500 dark:text-gray-400 text-sm mt-0.5">
             Pantau harga modal (HPP), omzet penjualan, diskon, laba bersih per barang, dan nilai aset stok secara real-time.
           </p>
+          {syncError && (
+            <p className="text-xs font-semibold text-rose-600 mt-1">
+              Peringatan sinkronisasi: {syncError}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
@@ -439,7 +505,7 @@ export default function LaporanHppPage() {
           <Button
             type="button"
             variant="outline"
-            onClick={fetchData}
+            onClick={() => fetchData(false)}
             disabled={isLoading}
             className="font-semibold h-10"
           >
@@ -569,6 +635,7 @@ export default function LaporanHppPage() {
                     { key: "today", label: "Hari Ini" },
                     { key: "7d", label: "7 Hari" },
                     { key: "30d", label: "30 Hari" },
+                    { key: "month", label: "Bulan Ini" },
                   ] as const
                 ).map((p) => (
                   <button

@@ -6,7 +6,7 @@ import { Search, ShoppingCart, Trash2, CheckCircle2, Plus, DollarSign, UserPlus,
 import { supabase } from "@/lib/supabase/client";
 import { salesService, cashflowService, customersService } from "@/lib/services";
 import { useAuth } from "@/components/providers/auth-provider";
-import { scopeBranch, friendlyError, unwrap, withBranch, getActiveBranchId, getActiveProfileId } from "@/lib/supabase/db";
+import { scopeBranch, friendlyError, unwrap, withBranch, getActiveBranchId, getActiveProfileId, notifyErpDataChanged } from "@/lib/supabase/db";
 import {
   Dialog,
   DialogContent,
@@ -936,6 +936,7 @@ export default function PosPage() {
       await fetchProducts();
       await globalMutate('products_list');
       await globalMutate('sales_history');
+      notifyErpDataChanged('sales');
 
     } catch (err: any) {
       console.error(err);

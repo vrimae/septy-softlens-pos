@@ -152,46 +152,77 @@ export function aggregateSalesByProduct(
 
   for (const sale of salesRows || []) {
     const status = (sale.status || "COMPLETED").toUpperCase();
-    if (status === "CANCELLED" || status === "VOID") continue;
+    if (
+      status === "CANCELLED" ||
+      status === "VOID" ||
+      status === "RETURNED" ||
+      status === "REFUNDED" ||
+      status === "FAILED" ||
+      status === "HOLD" ||
+      status === "PENDING"
+    ) {
+      continue;
+    }
 
     const items = sale.sale_items || [];
     if (items.length === 0) continue;
 
-    const saleLevelDiscount = Math.max(
+    let grossSumFromItems = 0;
+    let totalItemDiscounts = 0;
+    const preparedItems = items
+      .map((item) => {
+        const qty = toNum(item.qty);
+        if (qty <= 0) return null;
+
+        const rawJoined = item.products;
+        const joinedProd = Array.isArray(rawJoined) ? rawJoined[0] : rawJoined || undefined;
+        const mappedProd =
+          item.product_id && productMap ? productMap.get(item.product_id) : undefined;
+        const prod = mappedProd || joinedProd;
+
+        const unitSell =
+          toNum(item.price_at_sale) || toNum(item.price) || toNum(prod?.price_regular);
+        const grossCalc = qty * unitSell;
+        const rawSub = toNum(item.subtotal);
+        const rawItemDisc = Math.max(0, toNum(item.discount_item));
+
+        // If item.subtotal was already stored net of discount_item, restore gross so Penjualan & Diskon never double-subtract.
+        const isSubAlreadyNet =
+          rawSub > 0 &&
+          rawItemDisc > 0 &&
+          grossCalc > 0 &&
+          Math.abs(rawSub - (grossCalc - rawItemDisc)) < 0.01;
+        const linePenjualan = isSubAlreadyNet ? grossCalc : rawSub || grossCalc;
+
+        grossSumFromItems += Math.max(0, linePenjualan);
+        totalItemDiscounts += rawItemDisc;
+
+        return { item, prod, qty, linePenjualan, itemDiscount: rawItemDisc };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (preparedItems.length === 0) continue;
+
+    const rawSaleDiscount = Math.max(
       toNum(sale.discount_amount),
       toNum(sale.discount)
     );
-    const grossSumFromItems = items.reduce((sum, it) => {
-      const qty = toNum(it.qty);
-      const unitPrice = toNum(it.price_at_sale) || toNum(it.price);
-      const lineSub = toNum(it.subtotal) || qty * unitPrice;
-      return sum + Math.max(0, lineSub);
-    }, 0);
+    const saleLevelDiscount = Math.min(
+      rawSaleDiscount,
+      Math.max(0, grossSumFromItems - totalItemDiscounts)
+    );
 
-    for (const item of items) {
-      const qty = toNum(item.qty);
-      if (qty <= 0) continue;
-
-      const rawJoined = item.products;
-      const joinedProd = Array.isArray(rawJoined) ? rawJoined[0] : rawJoined || undefined;
-      const mappedProd =
-        item.product_id && productMap ? productMap.get(item.product_id) : undefined;
-      const prod = mappedProd || joinedProd;
-
+    for (const { item, prod, qty, linePenjualan, itemDiscount } of preparedItems) {
       const productId = item.product_id || prod?.id || null;
       const productCode = (prod?.product_code || "-").trim() || "-";
       const name = (prod?.name || "Produk").trim() || "Produk";
       const key = productId || `${productCode}::${name}`;
-
-      const unitSell = toNum(item.price_at_sale) || toNum(item.price) || toNum(prod?.price_regular);
-      const linePenjualan = toNum(item.subtotal) || qty * unitSell;
 
       const costAtSale = toNum(item.cost_at_sale);
       const masterCost = toNum(prod?.cost_price);
       const unitCost = costAtSale > 0 ? costAtSale : masterCost;
       const lineModal = qty * unitCost;
 
-      const itemDiscount = Math.max(0, toNum(item.discount_item));
       const allocatedSaleDiscount =
         saleLevelDiscount > 0 && grossSumFromItems > 0
           ? (linePenjualan / grossSumFromItems) * saleLevelDiscount
@@ -257,7 +288,7 @@ export function aggregateSalesByProduct(
       laba,
       marginPercent,
       transactionCount: _saleIds.size,
-      hasZeroHpp: cleanRow.modalHpp <= 0 && cleanRow.unitHppCurrent <= 0,
+      hasZeroHpp: cleanRow.modalHpp <= 0,
     });
   }
 

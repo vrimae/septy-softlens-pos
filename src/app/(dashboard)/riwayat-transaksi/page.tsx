@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
+import { notifyErpDataChanged } from "@/lib/supabase/db";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
@@ -142,6 +143,7 @@ export default function RiwayatTransaksiPage() {
       if (error) throw error;
 
       await mutate();
+      notifyErpDataChanged('sales');
       setDeleteTarget(null);
     } catch (err: any) {
       console.error("Gagal menghapus transaksi:", err);

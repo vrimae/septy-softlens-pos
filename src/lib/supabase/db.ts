@@ -76,3 +76,58 @@ export function unwrap<T>(res: { data: T; error: any }): T {
   }
   return res.data;
 }
+
+/**
+ * Fetches every page from a PostgREST query beyond the default 1000-row limit.
+ */
+export async function fetchAllPages<T>(
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+  pageSize: number = 1000
+): Promise<T[]> {
+  const all: T[] = [];
+  let from = 0;
+  while (true) {
+    const to = from + pageSize - 1;
+    const rows = unwrap(await buildQuery(from, to)) || [];
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
+
+const SYNC_CHANNEL = "septy_erp_sync";
+
+/** Notifies open tabs/views that sales, stock, or HPP data changed. */
+export function notifyErpDataChanged(scope: string = "all"): void {
+  if (typeof window === "undefined") return;
+  try {
+    if ("BroadcastChannel" in window) {
+      const ch = new BroadcastChannel(SYNC_CHANNEL);
+      ch.postMessage({ scope, ts: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // Ignore environments without BroadcastChannel support
+  }
+}
+
+/** Subscribes to cross-tab ERP data changes and returns an unsubscribe callback. */
+export function subscribeErpDataChanges(onChange: (scope: string) => void): () => void {
+  if (typeof window === "undefined" || !("BroadcastChannel" in window)) {
+    return () => {};
+  }
+  try {
+    const ch = new BroadcastChannel(SYNC_CHANNEL);
+    const handler = (ev: MessageEvent) => {
+      onChange(ev?.data?.scope || "all");
+    };
+    ch.addEventListener("message", handler);
+    return () => {
+      ch.removeEventListener("message", handler);
+      ch.close();
+    };
+  } catch {
+    return () => {};
+  }
+}

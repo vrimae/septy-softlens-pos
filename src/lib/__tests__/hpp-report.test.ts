@@ -152,3 +152,68 @@ test("buildCatalogHppRows and summarizeCatalogHppRows compute margins and asset 
   assert.equal(sum.totalAssetHpp, 58 * 20999 + 11 * 33000);
   assert.equal(sum.zeroHppCount, 1);
 });
+
+test("aggregateSalesByProduct caps oversized promo discounts, avoids double-counting net item subtotal, and skips void/returned sales", () => {
+  const map = new Map(sampleProducts.map((p) => [p.id, p]));
+  const sales: HppSaleRecord[] = [
+    {
+      id: "s-cap",
+      status: "COMPLETED",
+      discount_amount: 50000, // exceeds 25000 item subtotal -> capped to 25000 (total_amount = 0)
+      created_at: "2026-12-23T09:00:00Z",
+      sale_items: [
+        {
+          product_id: "p1",
+          qty: 1,
+          price_at_sale: 25000,
+          cost_at_sale: 20999,
+          discount_item: 0,
+          subtotal: 25000,
+        },
+      ],
+    },
+    {
+      id: "s-net-item",
+      status: "COMPLETED",
+      discount_amount: 0,
+      created_at: "2026-12-23T10:00:00Z",
+      sale_items: [
+        {
+          product_id: "p2",
+          qty: 2,
+          price_at_sale: 45000,
+          cost_at_sale: 33000,
+          discount_item: 5000,
+          subtotal: 85000, // already net of 5000 item discount
+        },
+      ],
+    },
+    {
+      id: "s-void",
+      status: "VOID",
+      discount_amount: 0,
+      created_at: "2026-12-23T11:00:00Z",
+      sale_items: [{ product_id: "p1", qty: 10, price_at_sale: 25000, cost_at_sale: 20999, subtotal: 250000 }],
+    },
+    {
+      id: "s-returned",
+      status: "RETURNED",
+      discount_amount: 0,
+      created_at: "2026-12-23T12:00:00Z",
+      sale_items: [{ product_id: "p2", qty: 5, price_at_sale: 45000, cost_at_sale: 33000, subtotal: 225000 }],
+    },
+  ];
+
+  const rows = aggregateSalesByProduct(sales, map);
+  const p1 = rows.find((r) => r.productId === "p1")!;
+  assert.equal(p1.qtySold, 1);
+  assert.equal(p1.penjualan, 25000);
+  assert.equal(p1.diskon, 25000);
+  assert.equal(p1.laba, -20999);
+
+  const p2 = rows.find((r) => r.productId === "p2")!;
+  assert.equal(p2.qtySold, 2);
+  assert.equal(p2.penjualan, 90000);
+  assert.equal(p2.diskon, 5000);
+  assert.equal(p2.laba, 90000 - 5000 - 66000); // 19000
+});

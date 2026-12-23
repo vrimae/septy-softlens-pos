@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, Filter, RefreshCw, Check } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
+import { subscribeErpDataChanges } from "@/lib/supabase/db";
 import { reportsService } from "@/lib/services";
+import { useAuth } from "@/components/providers/auth-provider";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 
 export default function LaporanUtamaPage() {
+  const { activeBranch } = useAuth();
   const [omzet, setOmzet] = useState(0);
   const [labaKotor, setLabaKotor] = useState(0);
   const [jmlTransaksi, setJmlTransaksi] = useState(0);
@@ -28,10 +31,14 @@ export default function LaporanUtamaPage() {
   const [filterEndDate, setFilterEndDate] = useState("");
   const [filterBranch, setFilterBranch] = useState("Semua Cabang");
 
-  const fetchReportData = async () => {
+  const fetchReportData = useCallback(async () => {
     setLoading(true);
     try {
-      const metrics = await reportsService.getDashboardMetrics();
+      const metrics = await reportsService.getDashboardMetrics({
+        startDate: filterStartDate || undefined,
+        endDate: filterEndDate || undefined,
+        branchId: filterBranch !== "Semua Cabang" && activeBranch?.id ? activeBranch.id : null,
+      });
       if (metrics) {
         setOmzet(metrics.gross_sales || 0);
         setLabaKotor(metrics.gross_profit || 0);
@@ -48,11 +55,18 @@ export default function LaporanUtamaPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [filterStartDate, filterEndDate, filterBranch, activeBranch?.id]);
 
   useEffect(() => {
     fetchReportData();
-  }, []);
+    const onFocus = () => fetchReportData();
+    window.addEventListener("focus", onFocus);
+    const unsub = subscribeErpDataChanges(() => fetchReportData());
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      unsub();
+    };
+  }, [fetchReportData]);
 
   const handleExportCSV = () => {
     const csvContent =

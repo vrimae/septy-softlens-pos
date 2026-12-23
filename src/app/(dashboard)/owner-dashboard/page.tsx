@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { TrendingUp, PackageSearch, Wallet, AlertTriangle, Truck, ArrowUpRight, ArrowDownRight, ShieldCheck } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
+import { fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { reportsService } from "@/lib/services";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useRouter } from "next/navigation";
@@ -23,31 +24,54 @@ export default function OwnerDashboardPage() {
   const [asetStok, setAsetStok] = useState(0);
   const [saldoKas, setSaldoKas] = useState(0);
 
-  useEffect(() => {
-    fetchMetrics();
-  }, []);
-
-  const fetchMetrics = async () => {
+  const fetchMetrics = useCallback(async () => {
     try {
-      const metrics = await reportsService.getDashboardMetrics();
+      const [metrics, productsData, kasRes] = await Promise.all([
+        reportsService.getDashboardMetrics(),
+        fetchAllPages<{ cost_price: number | null; stock_global: number | null }>((from, to) =>
+          supabase
+            .from("products")
+            .select("cost_price, stock_global")
+            .is("deleted_at", null)
+            .range(from, to) as any
+        ),
+        supabase.from("cash_registers").select("balance"),
+      ]);
+
       if (metrics) {
         setTotalOmzet(metrics.gross_sales || 0);
         setTotalLaba(metrics.gross_profit || 0);
       }
 
-      const { data: productsData } = await supabase.from('products').select('cost_price, stock_global');
       if (productsData) {
-        setAsetStok(productsData.reduce((acc, curr) => acc + ((curr.cost_price || 0) * (curr.stock_global || 0)), 0));
+        setAsetStok(
+          productsData.reduce(
+            (acc, curr) =>
+              acc + (Number(curr.cost_price) || 0) * Math.max(0, Number(curr.stock_global) || 0),
+            0
+          )
+        );
       }
 
-      const { data: kasData } = await supabase.from('cash_registers').select('balance');
-      if (kasData) {
-        setSaldoKas(kasData.reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0));
+      if (kasRes.data) {
+        setSaldoKas(kasRes.data.reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0));
       }
     } catch (err) {
       console.error(err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (loading || role !== "owner") return;
+    fetchMetrics();
+    const onFocus = () => fetchMetrics();
+    window.addEventListener("focus", onFocus);
+    const unsub = subscribeErpDataChanges(() => fetchMetrics());
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      unsub();
+    };
+  }, [loading, role, fetchMetrics]);
 
   if (role !== "owner") return null;
 
