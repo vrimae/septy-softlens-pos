@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import {
@@ -19,6 +19,7 @@ import {
   Layers,
   Tag,
   Calendar,
+  Info,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
@@ -39,12 +40,14 @@ import {
   HppProductRecord,
   HppSaleRecord,
   HppSalesProductRow,
+  HppStockMovementRecord,
+  reconstructArchivedSalesFromMovements,
   summarizeCatalogHppRows,
   summarizeHppSalesRows,
 } from "@/lib/hpp-report";
 
 type ActiveTab = "sales" | "catalog";
-type PeriodPreset = "all" | "today" | "7d" | "30d" | "month" | "custom";
+type PeriodPreset = "all" | "today" | "7d" | "30d" | "month" | "prev_month" | "custom";
 type SortField = "penjualan" | "qty" | "modal" | "laba" | "margin" | "name" | "stock";
 
 function cleanFloat(value: number): number {
@@ -95,6 +98,7 @@ export default function LaporanHppPage() {
 
   const [products, setProducts] = useState<HppProductRecord[]>([]);
   const [sales, setSales] = useState<HppSaleRecord[]>([]);
+  const [stockMovements, setStockMovements] = useState<HppStockMovementRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -143,14 +147,51 @@ export default function LaporanHppPage() {
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
       setStartDate(toLocalDateStr(start));
       setEndDate(toLocalDateStr(now));
+    } else if (preset === "prev_month") {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0);
+      setStartDate(toLocalDateStr(start));
+      setEndDate(toLocalDateStr(end));
     } else if (preset === "all") {
       setStartDate("");
       setEndDate("");
     }
   };
 
+  const applyMonthFilter = (ym: string) => {
+    if (!ym) {
+      applyPreset("all");
+      return;
+    }
+    const [yStr, mStr] = ym.split("-");
+    const year = Number(yStr);
+    const monthIdx = Number(mStr) - 1;
+    if (!Number.isFinite(year) || !Number.isFinite(monthIdx) || monthIdx < 0 || monthIdx > 11) return;
+    const start = new Date(year, monthIdx, 1);
+    const end = new Date(year, monthIdx + 1, 0);
+    setPeriodPreset("custom");
+    setStartDate(toLocalDateStr(start));
+    setEndDate(toLocalDateStr(end));
+  };
+
+  const selectedMonthValue = useMemo(() => {
+    if (!startDate || !endDate) return "";
+    const [sy, sm, sd] = startDate.split("-").map(Number);
+    const [ey, em, ed] = endDate.split("-").map(Number);
+    if (sy === ey && sm === em && sd === 1) {
+      const lastDay = new Date(sy, sm, 0).getDate();
+      if (ed === lastDay || (sy === new Date().getFullYear() && sm === new Date().getMonth() + 1 && ed === new Date().getDate())) {
+        return `${String(sy).padStart(4, "0")}-${String(sm).padStart(2, "0")}`;
+      }
+    }
+    return "";
+  }, [startDate, endDate]);
+
+  const fetchSeqRef = useRef<number>(0);
+
   const fetchData = useCallback(async (silent: boolean = false) => {
     if (role !== "owner") return;
+    const seq = ++fetchSeqRef.current;
     if (!silent) setIsLoading(true);
     setSyncError(null);
     try {
@@ -158,7 +199,7 @@ export default function LaporanHppPage() {
       const startIso = startDate ? new Date(`${startDate}T00:00:00`).toISOString() : "";
       const endIso = endDate ? new Date(`${endDate}T23:59:59.999`).toISOString() : "";
 
-      const [prodRows, salesRows] = await Promise.all([
+      const [prodRows, salesRows, movementRows] = await Promise.all([
         fetchAllPages<HppProductRecord>((from, to) => {
           let prodQuery = supabase
             .from("products")
@@ -198,16 +239,42 @@ export default function LaporanHppPage() {
           }
           return salesQuery as any;
         }),
+        fetchAllPages<HppStockMovementRecord>((from, to) => {
+          let movQuery = supabase
+            .from("stock_movements")
+            .select(
+              `id, product_id, movement_type, qty_change, reference_table, reference_id, notes, branch_id, created_at,
+               products(id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))`
+            )
+            .in("movement_type", ["SALE", "SALE_CANCEL", "SALE_DELETE"])
+            .order("created_at", { ascending: false })
+            .range(from, to);
+
+          if (!scopeAllBranches && activeBranch?.id) {
+            movQuery = movQuery.or(`branch_id.eq.${activeBranch.id},branch_id.is.null`);
+          }
+          if (startIso) {
+            movQuery = movQuery.gte("created_at", startIso);
+          }
+          if (endIso) {
+            movQuery = movQuery.lte("created_at", endIso);
+          }
+          return movQuery as any;
+        }),
       ]);
+
+      if (seq !== fetchSeqRef.current) return;
 
       setProducts(prodRows);
       setSales(salesRows);
+      setStockMovements(movementRows);
       setLastSyncedAt(new Date());
     } catch (err: any) {
+      if (seq !== fetchSeqRef.current) return;
       console.error("Gagal memuat laporan HPP:", err);
       setSyncError(err?.message || "Gagal menyinkronkan data dari server.");
     } finally {
-      if (!silent) setIsLoading(false);
+      if (seq === fetchSeqRef.current && !silent) setIsLoading(false);
     }
   }, [role, scopeAllBranches, activeBranch?.id, startDate, endDate]);
 
@@ -234,6 +301,7 @@ export default function LaporanHppPage() {
       .channel("laporan-hpp-realtime")
       .on("postgres_changes", { event: "*", schema: "public", table: "sales" }, () => fetchData(true))
       .on("postgres_changes", { event: "*", schema: "public", table: "sale_items" }, () => fetchData(true))
+      .on("postgres_changes", { event: "*", schema: "public", table: "stock_movements" }, () => fetchData(true))
       .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => fetchData(true))
       .subscribe();
 
@@ -251,9 +319,18 @@ export default function LaporanHppPage() {
     return map;
   }, [products]);
 
+  const { combinedSales, archivedTrxCount, archivedItemCount } = useMemo(() => {
+    const rec = reconstructArchivedSalesFromMovements(stockMovements, sales, productMap);
+    return {
+      combinedSales: [...sales, ...rec.archivedSales],
+      archivedTrxCount: rec.archivedTrxCount,
+      archivedItemCount: rec.archivedItemCount,
+    };
+  }, [sales, stockMovements, productMap]);
+
   const allSalesRows = useMemo(
-    () => aggregateSalesByProduct(sales, productMap),
-    [sales, productMap]
+    () => aggregateSalesByProduct(combinedSales, productMap),
+    [combinedSales, productMap]
   );
 
   const allCatalogRows = useMemo(
@@ -636,6 +713,7 @@ export default function LaporanHppPage() {
                     { key: "7d", label: "7 Hari" },
                     { key: "30d", label: "30 Hari" },
                     { key: "month", label: "Bulan Ini" },
+                    { key: "prev_month", label: "Bulan Lalu" },
                   ] as const
                 ).map((p) => (
                   <button
@@ -727,7 +805,15 @@ export default function LaporanHppPage() {
             </select>
 
             {activeTab === "sales" && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="month"
+                  value={selectedMonthValue}
+                  onChange={(e) => applyMonthFilter(e.target.value)}
+                  className="px-2.5 py-2 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl text-xs font-medium"
+                  aria-label="Pilih Bulan"
+                  title="Pilih Bulan Cepat"
+                />
                 <div className="relative flex items-center">
                   <Calendar className="h-3.5 w-3.5 text-gray-400 absolute left-2.5 pointer-events-none" />
                   <input
@@ -755,6 +841,16 @@ export default function LaporanHppPage() {
               </div>
             )}
           </div>
+
+          {activeTab === "sales" && archivedTrxCount > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+              <Info className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Periode ini menyertakan <strong>{archivedTrxCount} transaksi arsip ({archivedItemCount} item)</strong> yang dipulihkan otomatis dari{" "}
+                <strong>Mutasi Stok</strong> (karena pembatasan 100 transaksi lama pada tabel penjualan; saat ini batas tersebut sudah dihapus untuk seluruh transaksi baru). Nilai arsip dihitung menggunakan harga reguler &amp; HPP produk saat ini.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* TAB 1: PENJUALAN & HPP BARANG (SID RETAIL STYLE + PRODUCT INFO) */}

@@ -56,7 +56,21 @@ export interface HppSaleRecord {
   discount_amount?: number | string | null;
   total_amount?: number | string | null;
   created_at: string;
+  isReconstructed?: boolean;
   sale_items?: HppSaleItemRecord[] | null;
+}
+
+export interface HppStockMovementRecord {
+  id: string;
+  product_id?: string | null;
+  movement_type?: string | null;
+  qty_change?: number | string | null;
+  reference_table?: string | null;
+  reference_id?: string | null;
+  notes?: string | null;
+  created_at: string;
+  branch_id?: string | null;
+  products?: HppProductRecord | HppProductRecord[] | null;
 }
 
 export interface HppSalesProductRow {
@@ -136,6 +150,99 @@ const toNum = (v: unknown): number => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 };
+
+/**
+ * Reconstructs estimated historical HPP sales records from immutable `stock_movements`
+ * for older transactions whose `sales` rows were pruned by the legacy 100-row database trigger.
+ * Existing rows in `sales` are never duplicated, and cancelled/deleted movements are excluded.
+ */
+export function reconstructArchivedSalesFromMovements(
+  movements: HppStockMovementRecord[],
+  existingSales: HppSaleRecord[],
+  productMap?: Map<string, HppProductRecord>
+): {
+  archivedSales: HppSaleRecord[];
+  archivedTrxCount: number;
+  archivedItemCount: number;
+} {
+  const existingIds = new Set((existingSales || []).map((s) => s.id));
+  const cancelledIds = new Set<string>();
+
+  for (const m of movements || []) {
+    const t = (m.movement_type || "").toUpperCase();
+    if ((t === "SALE_CANCEL" || t === "SALE_DELETE") && m.reference_id) {
+      cancelledIds.add(m.reference_id);
+    }
+  }
+
+  const grouped = new Map<string, HppSaleRecord & { sale_items: HppSaleItemRecord[] }>();
+  let archivedItemCount = 0;
+
+  for (const m of movements || []) {
+    const t = (m.movement_type || "").toUpperCase();
+    if (t !== "SALE") continue;
+    if (m.reference_table && m.reference_table !== "sales") continue;
+
+    const refId = m.reference_id || m.id;
+    if (existingIds.has(refId) || cancelledIds.has(refId)) continue;
+
+    const qty = Math.abs(toNum(m.qty_change));
+    if (qty <= 0) continue;
+
+    const rawJoined = m.products;
+    const joinedProd = Array.isArray(rawJoined) ? rawJoined[0] : rawJoined || undefined;
+    const mappedProd =
+      m.product_id && productMap ? productMap.get(m.product_id) : undefined;
+    const prod = mappedProd || joinedProd;
+
+    const unitSell = toNum(prod?.price_regular);
+    const unitCost = toNum(prod?.cost_price);
+    const itemSub = qty * unitSell;
+
+    let sale = grouped.get(refId);
+    if (!sale) {
+      const invMatch = (m.notes || "").match(/INV-[A-Z0-9-]+/i);
+      const inv = invMatch ? invMatch[0].toUpperCase() : null;
+      sale = {
+        id: refId,
+        invoice_number: inv,
+        receipt_number: inv,
+        status: "COMPLETED",
+        branch_id: m.branch_id || null,
+        subtotal: 0,
+        discount: 0,
+        discount_amount: 0,
+        total_amount: 0,
+        created_at: m.created_at,
+        isReconstructed: true,
+        sale_items: [],
+      };
+      grouped.set(refId, sale);
+    }
+
+    sale.sale_items.push({
+      id: m.id,
+      product_id: m.product_id || prod?.id || null,
+      qty,
+      price: unitSell,
+      price_at_sale: unitSell,
+      cost_at_sale: unitCost,
+      discount_item: 0,
+      subtotal: itemSub,
+      products: prod || null,
+    });
+    sale.subtotal = toNum(sale.subtotal) + itemSub;
+    sale.total_amount = toNum(sale.total_amount) + itemSub;
+    archivedItemCount += 1;
+  }
+
+  const archivedSales = Array.from(grouped.values());
+  return {
+    archivedSales,
+    archivedTrxCount: archivedSales.length,
+    archivedItemCount,
+  };
+}
 
 /**
  * Aggregates completed sales line items per product with accurate HPP,

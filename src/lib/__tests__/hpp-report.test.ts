@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import {
   aggregateSalesByProduct,
   buildCatalogHppRows,
+  reconstructArchivedSalesFromMovements,
   summarizeCatalogHppRows,
   summarizeHppSalesRows,
 } from "../hpp-report.ts";
-import type { HppProductRecord, HppSaleRecord } from "../hpp-report.ts";
+import type { HppProductRecord, HppSaleRecord, HppStockMovementRecord } from "../hpp-report.ts";
 
 const sampleProducts: HppProductRecord[] = [
   {
@@ -216,4 +217,83 @@ test("aggregateSalesByProduct caps oversized promo discounts, avoids double-coun
   assert.equal(p2.penjualan, 90000);
   assert.equal(p2.diskon, 5000);
   assert.equal(p2.laba, 90000 - 5000 - 66000); // 19000
+});
+
+test("reconstructArchivedSalesFromMovements recovers pruned sales without duplicating active sales or cancelled movements", () => {
+  const map = new Map(sampleProducts.map((p) => [p.id, p]));
+  const existingSales: HppSaleRecord[] = [
+    {
+      id: "sale-active-1",
+      status: "COMPLETED",
+      created_at: "2026-12-23T10:00:00Z",
+      sale_items: [
+        { product_id: "p1", qty: 1, price_at_sale: 25000, cost_at_sale: 20999, subtotal: 25000 },
+      ],
+    },
+  ];
+  const movements: HppStockMovementRecord[] = [
+    // Already present in existingSales -> must be skipped
+    {
+      id: "sm-1",
+      product_id: "p1",
+      movement_type: "SALE",
+      qty_change: -1,
+      reference_table: "sales",
+      reference_id: "sale-active-1",
+      notes: "Penjualan kasir Struk INV-261223-AAA1",
+      created_at: "2026-12-23T10:00:00Z",
+    },
+    // Archived November transaction (pruned from sales) -> must be reconstructed
+    {
+      id: "sm-2",
+      product_id: "p1",
+      movement_type: "SALE",
+      qty_change: -2,
+      reference_table: "sales",
+      reference_id: "sale-nov-1",
+      notes: "Penjualan kasir Struk INV-261115-BBB2",
+      created_at: "2026-11-15T10:00:00Z",
+    },
+    {
+      id: "sm-3",
+      product_id: "p2",
+      movement_type: "SALE",
+      qty_change: -1,
+      reference_table: "sales",
+      reference_id: "sale-nov-1",
+      notes: "Penjualan kasir Struk INV-261115-BBB2",
+      created_at: "2026-11-15T10:00:00Z",
+    },
+    // Cancelled November transaction -> must be ignored
+    {
+      id: "sm-4",
+      product_id: "p2",
+      movement_type: "SALE",
+      qty_change: -3,
+      reference_table: "sales",
+      reference_id: "sale-nov-cancelled",
+      created_at: "2026-11-16T10:00:00Z",
+    },
+    {
+      id: "sm-5",
+      product_id: "p2",
+      movement_type: "SALE_CANCEL",
+      qty_change: 3,
+      reference_table: "sales",
+      reference_id: "sale-nov-cancelled",
+      created_at: "2026-11-16T10:05:00Z",
+    },
+  ];
+
+  const rec = reconstructArchivedSalesFromMovements(movements, existingSales, map);
+  assert.equal(rec.archivedTrxCount, 1);
+  assert.equal(rec.archivedItemCount, 2);
+
+  const combined = aggregateSalesByProduct([...existingSales, ...rec.archivedSales], map);
+  const p1 = combined.find((r) => r.productId === "p1")!;
+  const p2 = combined.find((r) => r.productId === "p2")!;
+  assert.equal(p1.qtySold, 3); // 1 active + 2 archived Nov
+  assert.equal(p2.qtySold, 1); // only sale-nov-1; sale-nov-cancelled excluded
+  assert.equal(p2.penjualan, 45000);
+  assert.equal(p2.modalHpp, 33000);
 });
