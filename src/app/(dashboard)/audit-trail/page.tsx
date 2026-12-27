@@ -6,8 +6,11 @@ import { Calendar, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { auditService } from "@/lib/services/audit.service";
 
+import { toLocalDateKey } from "@/lib/sales-history";
+
 export default function AuditTrailPage() {
   const [search, setSearch] = useState("");
+  const [filterDate, setFilterDate] = useState("");
   const [loading, setLoading] = useState(true);
   const [logs, setLogs] = useState<any[]>([]);
 
@@ -28,11 +31,14 @@ export default function AuditTrailPage() {
   }, []);
 
   const filteredLogs = logs.filter((log) => {
-    const searchString = search.toLowerCase();
+    if (filterDate && toLocalDateKey(log.created_at) !== filterDate) return false;
+    const searchString = search.trim().toLowerCase();
+    if (!searchString) return true;
     return (
       log.activity?.toLowerCase().includes(searchString) ||
       log.profiles?.full_name?.toLowerCase().includes(searchString) ||
-      log.reason?.toLowerCase().includes(searchString)
+      log.reason?.toLowerCase().includes(searchString) ||
+      log.table_name?.toLowerCase().includes(searchString)
     );
   });
 
@@ -50,16 +56,36 @@ export default function AuditTrailPage() {
       </div>
 
       {/* Filter Section */}
-      <div className="bg-white dark:bg-[#13151a] p-4 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm flex flex-wrap gap-4">
+      <div className="bg-white dark:bg-[#13151a] p-4 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm flex flex-wrap gap-4 items-end">
         <div className="flex-1 min-w-[200px]">
           <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Cari</label>
           <input
             type="text"
-            placeholder="Cari aktivitas atau user..."
+            placeholder="Cari aktivitas, tabel, atau user..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full px-3.5 py-2 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-slate-900 dark:focus:ring-slate-100 transition-colors"
           />
+        </div>
+        <div className="w-full sm:w-auto">
+          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Filter Tanggal</label>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="px-3 py-2 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg text-sm"
+            />
+            {filterDate && (
+              <button
+                type="button"
+                onClick={() => setFilterDate("")}
+                className="text-xs font-bold text-red-500 px-2 py-1"
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

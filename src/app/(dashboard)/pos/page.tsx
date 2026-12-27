@@ -6,7 +6,7 @@ import { Search, ShoppingCart, Trash2, CheckCircle2, Plus, DollarSign, UserPlus,
 import { supabase } from "@/lib/supabase/client";
 import { salesService, cashflowService, customersService } from "@/lib/services";
 import { useAuth } from "@/components/providers/auth-provider";
-import { scopeBranch, friendlyError, unwrap, withBranch, getActiveBranchId, getActiveProfileId, notifyErpDataChanged } from "@/lib/supabase/db";
+import { scopeBranch, friendlyError, unwrap, withBranch, getActiveBranchId, getActiveProfileId, notifyErpDataChanged, fetchAllPages } from "@/lib/supabase/db";
 import {
   Dialog,
   DialogContent,
@@ -27,6 +27,8 @@ type Product = {
   id: string;
   product_code: string;
   name: string;
+  type?: string | null;
+  color?: string | null;
   price_regular: number;
   price_gold?: number | null;
   price_vip?: number | null;
@@ -241,10 +243,13 @@ export default function PosPage() {
   }, [cashRegisters, expenseRegisterId]);
 
   const { data: products = [], mutate: fetchProducts } = useSWR('pos_products', async () => {
-    const { data } = await scopeBranch(
-      supabase.from('products').select('*').is('deleted_at', null)
-    ).order('name');
-    return data as Product[] || [];
+    return await fetchAllPages<Product>((from, to) =>
+      scopeBranch(
+        supabase.from('products').select('*').is('deleted_at', null) as any
+      )
+        .order('name')
+        .range(from, to) as any
+    );
   });
 
   const { data: customers = [], mutate: fetchCustomers } = useSWR('pos_customers', async () => {
@@ -761,6 +766,7 @@ export default function PosPage() {
       }
 
       await fetchCashRegisters();
+      notifyErpDataChanged('cashflow');
       const targetName = cashRegisters.find((r) => r.id === targetRegId)?.name;
       alert(
         `Pengeluaran sebesar Rp ${amt.toLocaleString("id-ID")} berhasil langsung dicatat ke Buku Kas${targetName ? ` (${targetName})` : ""}!`
@@ -950,7 +956,10 @@ export default function PosPage() {
     const q = search.trim().toLowerCase();
     const matchesSearch = !q || 
       p.name.toLowerCase().includes(q) || 
-      p.product_code.toLowerCase().includes(q);
+      p.product_code.toLowerCase().includes(q) ||
+      (p.type || "").toLowerCase().includes(q) ||
+      (p.color || "").toLowerCase().includes(q) ||
+      (p.sku || "").toLowerCase().includes(q);
     const matchesCategory = selectedCategory === "ALL" || p.category_id === selectedCategory;
     return matchesSearch && matchesCategory;
   });
@@ -1216,10 +1225,17 @@ export default function PosPage() {
                     )}
                   </div>
 
-                  {/* Middle: Product Name */}
-                  <h3 className="font-bold text-gray-900 dark:text-gray-100 text-base mt-2 mb-4 line-clamp-1">
+                  {/* Middle: Product Name + Variant Info */}
+                  <h3 className="font-bold text-gray-900 dark:text-gray-100 text-base mt-2 mb-1 line-clamp-1">
                     {product.name}
                   </h3>
+                  {(product.type || product.color || product.sku) ? (
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-3 truncate">
+                      {[product.type, product.color, product.sku].filter(Boolean).join(" • ")}
+                    </p>
+                  ) : (
+                    <div className="mb-3" />
+                  )}
                 </div>
 
                 {/* Bottom row: Price (Harga Member otomatis jika member aktif) */}

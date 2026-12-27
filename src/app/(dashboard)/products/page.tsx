@@ -4,10 +4,10 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator } from "lucide-react";
+import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator, Copy } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth } from "@/components/providers/auth-provider";
-import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, notifyErpDataChanged } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, notifyErpDataChanged, fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { auditService } from "@/lib/services/audit.service";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import * as XLSX from "xlsx";
@@ -22,11 +22,15 @@ type Product = {
   id: string;
   product_code: string;
   name: string;
+  type?: string | null;
+  color?: string | null;
+  sku?: string | null;
   cost_price: number;
   price_regular: number;
   price_gold: number;
   price_vip: number;
   stock_global: number;
+  min_stock?: number | null;
   category_id?: string | null;
   expiry_date?: string | null;
   is_active?: boolean;
@@ -169,9 +173,13 @@ function getStandardColumnKey(rawHeader: string): string {
   if (h.includes('normal') || h.includes('jual') || h.includes('reguler') || h.includes('ecer') || h.includes('retail') || h === 'harga' || h === 'price') return 'Normal';
   
   if (h.includes('barcode')) return 'Barcode';
-  if (h.includes('kode') || h === 'sku' || h === 'code') return 'Kode';
+  if (h.includes('kode') || h === 'code') return 'Kode';
+  if (h.includes('tipe') || h.includes('jenis') || h === 'type') return 'Tipe';
+  if (h.includes('warna') || h.includes('color') || h.includes('shade') || h.includes('motif')) return 'Warna';
+  if (h.includes('minus') || h.includes('ukuran') || h.includes('size') || h.includes('power') || h === 'sku' || h.includes('varian')) return 'Ukuran/SKU';
   if (h.includes('nama') || h.includes('name') || h.includes('produk') || h.includes('barang') || h.includes('item')) return 'Nama';
   if (h.includes('kategori') || h.includes('category')) return 'Kategori';
+  if (h.includes('min') && h.includes('stok')) return 'Min Stok';
   if (h.includes('stok') || h.includes('stock') || h.includes('qty') || h.includes('jumlah')) return 'Stok';
   if (h.includes('kadaluarsa') || h.includes('kedaluwarsa') || h.includes('expired') || h.includes('exp')) return 'Expired';
   return rawHeader.trim();
@@ -181,11 +189,15 @@ interface ParsedProductRow {
   code: string;
   name: string;
   category: string;
+  productType: string;
+  color: string;
+  sku: string;
   cost: number;
   regular: number;
   gold: number;
   vip: number;
   stock: number;
+  minStock: number;
   expiryDate?: string;
   raw: any;
 }
@@ -217,6 +229,19 @@ function extractProductFromRow(row: any, discountGold = 3000, discountVip = 5000
   // Kategori
   const rawCat = getVal(/^(kategori|category)/i) ?? getVal(/(kategori|category)/i);
   const category = String(rawCat || 'Umum').trim();
+
+  // Tipe Produk, Warna, Ukuran/Minus/SKU
+  const rawType = getVal(/^(tipe|jenis|type)/i) ?? getVal(/(tipe|jenis|type)/i);
+  const productType = String(rawType || '').trim();
+
+  const rawColor = getVal(/^(warna|color|shade|motif)/i) ?? getVal(/(warna|color|shade|motif)/i);
+  const color = String(rawColor || '').trim();
+
+  const rawSku = getVal(/^(ukuran|minus|power|size|sku|varian)/i) ?? getVal(/(ukuran|minus|power|size|varian)/i);
+  const sku = String(rawSku || '').trim();
+
+  const rawMinStock = getVal(/min.*stok|min.*stock/i);
+  const minStock = rawMinStock !== null ? (parseInt(String(rawMinStock).replace(/[^0-9]/g, ''), 10) || 5) : 5;
 
   // HPP / Modal
   const cost = parseIndoNumber(getVal(/(modal|beli|hpp|pokok|cost)/i));
@@ -250,7 +275,7 @@ function extractProductFromRow(row: any, discountGold = 3000, discountVip = 5000
     }
   }
 
-  return { code, name, category, cost, regular, gold, vip, stock, expiryDate, raw: row };
+  return { code, name, category, productType, color, sku, cost, regular, gold, vip, stock, minStock, expiryDate, raw: row };
 }
 
 export default function ProductsPage() {
@@ -293,6 +318,10 @@ export default function ProductsPage() {
     return `Rp ${amount.toLocaleString('id-ID')}`;
   };
   const [stock, setStock] = useState("0");
+  const [minStock, setMinStock] = useState("5");
+  const [productType, setProductType] = useState("");
+  const [color, setColor] = useState("");
+  const [skuSpec, setSkuSpec] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [expiryDate, setExpiryDate] = useState("");
   const [excelMatchedInfo, setExcelMatchedInfo] = useState<string | null>(null);
@@ -371,15 +400,58 @@ export default function ProductsPage() {
   });
 
   const { data: products = [], mutate, isValidating } = useSWR('products_list', async () => {
-    return (unwrap(await scopeBranch(
-      supabase.from('products').select('*, categories(name)').is('deleted_at', null)
-    ).order('created_at', { ascending: false })) as Product[]) || [];
+    return await fetchAllPages<Product>((from, to) =>
+      scopeBranch(
+        supabase.from('products').select('*, categories(name)').is('deleted_at', null) as any
+      )
+        .order('created_at', { ascending: false })
+        .range(from, to) as any
+    );
   });
   const loading = !products.length && isValidating;
+
+  useEffect(() => {
+    const onFocus = () => mutate();
+    window.addEventListener('focus', onFocus);
+    const unsub = subscribeErpDataChanges(() => mutate());
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      unsub();
+    };
+  }, [mutate]);
 
   // Search & Filter State
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState("");
+  const [selectedColorFilter, setSelectedColorFilter] = useState("");
+  const [stockStatusFilter, setStockStatusFilter] = useState<"ALL" | "HABIS" | "MENIPIS" | "AMAN">("ALL");
+
+  const stockCounts = useMemo(() => {
+    let habis = 0;
+    let menipis = 0;
+    let aman = 0;
+    for (const p of products as any[]) {
+      const st = Number(p.stock_global || 0);
+      const minSt = p.min_stock != null ? Number(p.min_stock) : 5;
+      if (st <= 0) habis += 1;
+      else if (st <= minSt) menipis += 1;
+      else aman += 1;
+    }
+    return { habis, menipis, aman };
+  }, [products]);
+
+  const distinctTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products as any[]) if (p.type?.trim()) set.add(p.type.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [products]);
+
+  const distinctColors = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products as any[]) if (p.color?.trim()) set.add(p.color.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [products]);
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -392,15 +464,32 @@ export default function ProductsPage() {
         }
       }
 
+      if (selectedTypeFilter && (p.type || '').trim().toLowerCase() !== selectedTypeFilter.toLowerCase()) {
+        return false;
+      }
+
+      if (selectedColorFilter && (p.color || '').trim().toLowerCase() !== selectedColorFilter.toLowerCase()) {
+        return false;
+      }
+
+      const st = Number(p.stock_global || 0);
+      const minSt = p.min_stock != null ? Number(p.min_stock) : 5;
+      if (stockStatusFilter === "HABIS" && st > 0) return false;
+      if (stockStatusFilter === "MENIPIS" && (st <= 0 || st > minSt)) return false;
+      if (stockStatusFilter === "AMAN" && st <= minSt) return false;
+
       if (!q) return true;
 
       const matchName = (p.name || "").toLowerCase().includes(q);
       const matchCode = (p.product_code || "").toLowerCase().includes(q);
       const matchCat = (p.categories?.name || "").toLowerCase().includes(q);
+      const matchType = (p.type || "").toLowerCase().includes(q);
+      const matchColor = (p.color || "").toLowerCase().includes(q);
+      const matchSku = (p.sku || "").toLowerCase().includes(q);
 
-      return matchName || matchCode || matchCat;
+      return matchName || matchCode || matchCat || matchType || matchColor || matchSku;
     });
-  }, [products, search, selectedCategory]);
+  }, [products, search, selectedCategory, selectedTypeFilter, selectedColorFilter, stockStatusFilter]);
 
   useEffect(() => {
     // 1. Ambil dari localStorage terlebih dahulu
@@ -588,8 +677,13 @@ export default function ProductsPage() {
       await mutateCategories();
 
       // 2. Query data produk yang sudah ada di database saat ini
-      const { data: currentDbProducts } = await scopeBranch(
-        supabase.from('products').select('id, product_code, name, cost_price, price_regular, price_gold, price_vip, stock_global, category_id').is('deleted_at', null) as any
+      const currentDbProducts = await fetchAllPages<any>((from, to) =>
+        scopeBranch(
+          supabase
+            .from('products')
+            .select('id, product_code, name, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, category_id')
+            .is('deleted_at', null) as any
+        ).range(from, to) as any
       );
 
       const existingByCode = new Map<string, any>();
@@ -626,6 +720,9 @@ export default function ProductsPage() {
           // Update produk yang sudah ada
           const updatePayload: any = {};
           if (item.name && item.name !== existing.name) updatePayload.name = item.name;
+          if (item.productType) updatePayload.type = item.productType;
+          if (item.color) updatePayload.color = item.color;
+          if (item.sku) updatePayload.sku = item.sku;
           if (item.regular > 0) updatePayload.price_regular = item.regular;
           if (item.cost > 0) updatePayload.cost_price = item.cost;
           if (item.gold > 0) {
@@ -655,11 +752,15 @@ export default function ProductsPage() {
           const insertPayload: any = {
             product_code: finalCode,
             name: item.name || finalCode,
+            type: item.productType || null,
+            color: item.color || null,
+            sku: item.sku || null,
             cost_price: item.cost || 0,
             price_regular: item.regular || 0,
             price_gold: item.gold || 0,
             price_vip: item.vip || 0,
             stock_global: item.stock || 0,
+            min_stock: item.minStock || 5,
             category_id: catId,
             expiry_date: item.expiryDate || null,
           };
@@ -805,6 +906,10 @@ export default function ProductsPage() {
     setIsGoldManual(false);
     setIsVipManual(false);
     setStock("0");
+    setMinStock("5");
+    setProductType("");
+    setColor("");
+    setSkuSpec("");
     setCategoryId("");
     setExpiryDate("");
     setExcelMatchedInfo(null);
@@ -836,6 +941,9 @@ export default function ProductsPage() {
     if (parsed.name && parsed.name.toLowerCase() !== 'nama') {
       setName(parsed.name);
     }
+    if (parsed.productType) setProductType(parsed.productType);
+    if (parsed.color) setColor(parsed.color);
+    if (parsed.sku) setSkuSpec(parsed.sku);
 
     // Regular / Normal Price
     if (parsed.regular > 0) {
@@ -1022,6 +1130,10 @@ export default function ProductsPage() {
     setIsGoldManual(true);
     setIsVipManual(true);
     setStock((p.stock_global || 0).toString());
+    setMinStock((p.min_stock ?? 5).toString());
+    setProductType(p.type || "");
+    setColor(p.color || "");
+    setSkuSpec(p.sku || "");
     setExpiryDate(p.expiry_date ? p.expiry_date.split('T')[0] : "");
     setExcelMatchedInfo(null);
     setMatchedExcelRowForEdit(null);
@@ -1087,13 +1199,15 @@ export default function ProductsPage() {
     const cleanName = name.trim();
     const cleanCode = productCode.trim();
     const parsedStock = stock === "" ? 0 : parseInt(stock, 10);
+    const parsedMinStock = minStock === "" ? 5 : parseInt(minStock, 10);
     const parsedCost = parseFloat(costPrice);
     const parsedReg = parseFloat(priceRegular);
 
-    if (!cleanName) errors.name = "Nama barang wajib diisi.";
+    if (!cleanName) errors.name = "Nama / varian produk wajib diisi.";
     if (!categoryId) errors.categoryId = "Kategori barang wajib dipilih.";
     if (!cleanCode) errors.productCode = "Kode barang wajib diisi.";
     if (isNaN(parsedStock) || parsedStock < 0) errors.stock = "Stok awal tidak boleh kurang dari 0.";
+    if (isNaN(parsedMinStock) || parsedMinStock < 0) errors.minStock = "Min. stok tidak boleh negatif.";
     if (!costPrice.trim() || isNaN(parsedCost) || parsedCost <= 0) {
       errors.costPrice = "HPP / Modal tidak boleh 0 atau kosong.";
     }
@@ -1129,11 +1243,15 @@ export default function ProductsPage() {
       const payload: any = {
         product_code: cleanCode,
         name: cleanName,
+        type: productType.trim() || null,
+        color: color.trim() || null,
+        sku: skuSpec.trim() || null,
         cost_price: parsedCost,
         price_regular: parsedReg,
         price_gold: Math.max(0, parsedGold),
         price_vip: Math.max(0, parsedVip),
         stock_global: newStock,
+        min_stock: Math.max(0, parsedMinStock),
         expiry_date: expiryDate ? expiryDate : null,
         category_id: categoryId,
       };
@@ -1255,15 +1373,94 @@ export default function ProductsPage() {
       </div>
 
       <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl shadow-sm overflow-hidden p-1">
+        {/* Cek Cepat Barang Habis & Menipis */}
+        <div className="px-3 sm:px-4 pt-3 pb-2 border-b border-gray-100 dark:border-gray-800/50 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#1a1f26]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStockStatusFilter("ALL")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                stockStatusFilter === "ALL"
+                  ? "bg-slate-900 text-white border-slate-900"
+                  : "bg-white dark:bg-[#13151a] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800"
+              }`}
+            >
+              Semua ({products.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockStatusFilter("HABIS")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                stockStatusFilter === "HABIS"
+                  ? "bg-rose-600 text-white border-rose-600"
+                  : "bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+              }`}
+            >
+              Stok Habis ({stockCounts.habis})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockStatusFilter("MENIPIS")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                stockStatusFilter === "MENIPIS"
+                  ? "bg-amber-600 text-white border-amber-600"
+                  : "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+              }`}
+            >
+              Stok Menipis ({stockCounts.menipis})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockStatusFilter("AMAN")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                stockStatusFilter === "AMAN"
+                  ? "bg-emerald-600 text-white border-emerald-600"
+                  : "bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+              }`}
+            >
+              Stok Aman ({stockCounts.aman})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const urgent = (products as any[]).filter((p) => Number(p.stock_global || 0) <= Number(p.min_stock ?? 5));
+              if (urgent.length === 0) {
+                showToast("Semua stok aman, tidak ada barang habis/menipis.");
+                return;
+              }
+              const lines = [
+                `*DAFTAR BARANG HABIS / MENIPIS (${new Date().toLocaleDateString("id-ID")})*`,
+                ...urgent.map((p) => {
+                  const detail = [p.type, p.color, p.sku].filter(Boolean).join(" / ");
+                  const st = Number(p.stock_global || 0);
+                  return `- [${p.product_code}] ${p.name}${detail ? ` (${detail})` : ""} — Sisa: ${st <= 0 ? "HABIS (0)" : `${st} pcs`}`;
+                }),
+              ];
+              try {
+                await navigator.clipboard.writeText(lines.join("\n"));
+                showToast(`${urgent.length} daftar barang habis/menipis tersalin untuk WA/order!`);
+              } catch {
+                showToast(`${urgent.length} barang perlu restock.`);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-200 hover:bg-gray-50"
+          >
+            <Copy className="h-3.5 w-3.5 text-rose-600" />
+            Salin Daftar Habis / Menipis ({stockCounts.habis + stockCounts.menipis})
+          </button>
+        </div>
+
         <div className="p-3 sm:p-4 border-b border-gray-100 dark:border-gray-800/50 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:max-w-3xl">
-            <div className="relative flex-1 min-w-[220px]">
+          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 w-full md:flex-1">
+            <div className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 pointer-events-none" />
               <input 
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nama barang, kode, atau barcode..."
+                placeholder="Cari nama, tipe, warna, ukuran/minus, atau kode..."
                 autoComplete="off"
                 autoCorrect="off"
                 spellCheck="false"
@@ -1284,13 +1481,39 @@ export default function ProductsPage() {
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="py-2.5 px-3 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-gray-700 dark:text-gray-200"
+              className="py-2.5 px-3 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-200"
             >
               <option value="">Semua Kategori</option>
               {categories.map((c: any) => (
                 <option key={c.id} value={c.name}>{c.name}</option>
               ))}
             </select>
+
+            {distinctTypes.length > 0 && (
+              <select
+                value={selectedTypeFilter}
+                onChange={(e) => setSelectedTypeFilter(e.target.value)}
+                className="py-2.5 px-3 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-200"
+              >
+                <option value="">Semua Tipe</option>
+                {distinctTypes.map((tp) => (
+                  <option key={tp} value={tp}>{tp}</option>
+                ))}
+              </select>
+            )}
+
+            {distinctColors.length > 0 && (
+              <select
+                value={selectedColorFilter}
+                onChange={(e) => setSelectedColorFilter(e.target.value)}
+                className="py-2.5 px-3 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-200"
+              >
+                <option value="">Semua Warna</option>
+                {distinctColors.map((cl) => (
+                  <option key={cl} value={cl}>{cl}</option>
+                ))}
+              </select>
+            )}
 
             <div className="inline-flex items-center bg-gray-100 dark:bg-[#1e2329] p-1 rounded-xl border border-gray-200 dark:border-gray-800 shrink-0 self-start sm:self-auto">
               <button
@@ -1323,10 +1546,16 @@ export default function ProductsPage() {
             <span>
               Menampilkan <span className="font-semibold text-gray-900 dark:text-white">{filteredProducts.length}</span> dari {products.length} barang
             </span>
-            {(search || selectedCategory) && (
+            {(search || selectedCategory || selectedTypeFilter || selectedColorFilter || stockStatusFilter !== "ALL") && (
               <button
                 type="button"
-                onClick={() => { setSearch(""); setSelectedCategory(""); }}
+                onClick={() => {
+                  setSearch("");
+                  setSelectedCategory("");
+                  setSelectedTypeFilter("");
+                  setSelectedColorFilter("");
+                  setStockStatusFilter("ALL");
+                }}
                 className="text-blue-600 hover:text-blue-700 dark:text-blue-400 font-semibold underline text-xs ml-1"
               >
                 Reset Filter
@@ -1394,8 +1623,27 @@ export default function ProductsPage() {
                       p.product_code
                     )}
                   </TableCell>
-                  <TableCell className="px-3 py-3 min-w-[140px]">
+                  <TableCell className="px-3 py-3 min-w-[160px]">
                     <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">{p.name}</div>
+                    {(p.type || p.color || p.sku) && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1 text-[10px]">
+                        {p.type && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold border border-indigo-200 dark:border-indigo-800">
+                            Tipe: {p.type}
+                          </span>
+                        )}
+                        {p.color && (
+                          <span className="px-1.5 py-0.5 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-semibold border border-pink-200 dark:border-pink-800">
+                            Warna: {p.color}
+                          </span>
+                        )}
+                        {p.sku && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                            {p.sku}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {p.is_active === false && (
                       <span className="inline-block mt-1 px-1.5 py-0.5 bg-red-100 text-red-600 text-[10px] font-bold rounded-sm uppercase tracking-wider">Nonaktif</span>
                     )}
@@ -1532,10 +1780,10 @@ export default function ProductsPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nama Barang *</label>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nama Produk &amp; Varian *</label>
                 <input 
                   type="text" 
-                  placeholder="Cth: New Bluk Hazel -2.50"
+                  placeholder="Cth: Softlens Dubai Brown -1.50"
                   value={name} 
                   onChange={(e) => { handleNameChange(e.target.value); setFormErrors(prev => ({ ...prev, name: "" })); }} 
                   className={`w-full px-3 py-2 border rounded-lg ${formErrors.name ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
@@ -1555,6 +1803,45 @@ export default function ProductsPage() {
                   ))}
                 </select>
                 {formErrors.categoryId && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.categoryId}</p>}
+              </div>
+            </div>
+
+            {/* Detail Spesifikasi Produk per Tipe, Warna & Ukuran (bukan per merek) */}
+            <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/60 space-y-2.5">
+              <div className="text-[11px] font-bold text-blue-900 dark:text-blue-200">
+                Spesifikasi Tipe &amp; Varian Produk (agar cek barang habis akurat per warna/ukuran, bukan per merek)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Tipe / Jenis</label>
+                  <input
+                    type="text"
+                    placeholder="Cth: Softlens Minus / Normal"
+                    value={productType}
+                    onChange={(e) => setProductType(e.target.value)}
+                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Warna / Motif</label>
+                  <input
+                    type="text"
+                    placeholder="Cth: Brown / Grey / Choco"
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Ukuran / Minus</label>
+                  <input
+                    type="text"
+                    placeholder="Cth: Normal / -1.50 / 14.5mm"
+                    value={skuSpec}
+                    onChange={(e) => setSkuSpec(e.target.value)}
+                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                  />
+                </div>
               </div>
             </div>
 
@@ -1609,8 +1896,12 @@ export default function ProductsPage() {
                 {formErrors.stock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.stock}</p>}
               </div>
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Kadaluarsa</label>
-                <input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Min. Stok / Kadaluarsa</label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  <input type="number" min="0" value={minStock} onChange={(e) => { setMinStock(e.target.value); setFormErrors(prev => ({ ...prev, minStock: "" })); }} title="Batas minimal stok sebelum ditandai menipis" placeholder="Min" className="col-span-2 px-2 py-2 border rounded-lg text-sm" />
+                  <input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="col-span-3 px-2 py-2 border rounded-lg text-xs" />
+                </div>
+                {formErrors.minStock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.minStock}</p>}
               </div>
             </div>
             <div>

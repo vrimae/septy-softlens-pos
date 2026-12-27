@@ -4,14 +4,19 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Printer } from "lucide-react";
+import { Printer, MessageCircle, Copy, Check, Calendar } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId, fetchAllPages, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { ReceiptDocument } from "@/lib/receipt";
 import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
+import { reportsService } from "@/lib/services";
+import { buildWhatsappReportText } from "@/lib/profit-loss";
+import { toLocalDateKey } from "@/lib/sales-history";
+import { useAuth } from "@/components/providers/auth-provider";
 
 type ShiftClosing = {
   id: string;
+  rawDate: string;
   timestamp: string;
   systemCash: number;
   actualCash: number;
@@ -21,23 +26,31 @@ type ShiftClosing = {
 };
 
 export default function TutupKasPage() {
+  const { role, activeBranch } = useAuth();
+  const isOwner = role === "owner";
   const [systemCash, setSystemCash] = useState(0);
   const [actualCashInput, setActualCashInput] = useState("0");
   const [notes, setNotes] = useState("");
   const [closings, setClosings] = useState<ShiftClosing[]>([]);
+  const [filterDate, setFilterDate] = useState("");
+  const [todayWaText, setTodayWaText] = useState("");
+  const [copiedWa, setCopiedWa] = useState(false);
   const [successMsg, setSuccessMsg] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [printDoc, setPrintDoc] = useState<ReceiptDocument | null>(null);
 
   const fetchClosings = async () => {
     try {
-      const rows = unwrap(await scopeBranch(
-        supabase.from("shift_closings").select("*").order("shift_end", { ascending: false }).limit(10)
-      ));
+      const rows = await fetchAllPages<any>((from, to) =>
+        scopeBranch(
+          supabase.from("shift_closings").select("*").order("shift_end", { ascending: false }) as any
+        ).range(from, to) as any
+      );
       const mapped: ShiftClosing[] = (rows || []).map((item: any) => ({
         id: item.id,
+        rawDate: item.shift_end || item.created_at,
         timestamp: new Date(item.shift_end).toLocaleDateString("id-ID", {
-          day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+          day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
         }),
         systemCash: Number(item.system_cash) || 0,
         actualCash: Number(item.actual_cash) || 0,
@@ -53,9 +66,34 @@ export default function TutupKasPage() {
 
   const getCashSales = async () => {
     try {
-      const { data } = await supabase.rpc('get_current_system_cash', { p_cashier_id: getActiveProfileId() });
+      const branchId = getActiveBranchId();
+      const todayKey = toLocalDateKey(new Date());
+      const [{ data }, todayMetrics, storeRes] = await Promise.all([
+        supabase.rpc('get_current_system_cash', { p_cashier_id: getActiveProfileId() }),
+        reportsService.getDashboardMetrics({
+          startDate: todayKey,
+          endDate: todayKey,
+          branchId: branchId || null,
+        }),
+        supabase.from("store_settings").select("store_name").limit(1).maybeSingle(),
+      ]);
+
+      const sysCash = data !== null ? Number(data) : 0;
       if (data !== null) {
-        setSystemCash(Number(data));
+        setSystemCash(sysCash);
+      }
+
+      if (todayMetrics?.statement) {
+        setTodayWaText(
+          buildWhatsappReportText({
+            storeName: storeRes.data?.store_name || "Septy Softlens",
+            branchName: activeBranch?.name || "Pusat",
+            periodLabel: `${todayKey} (Shift Hari Ini)`,
+            statement: todayMetrics.statement,
+            includeProfitLoss: isOwner,
+            cashBalance: sysCash,
+          })
+        );
       }
     } catch (err) {
       console.warn("Could not calculate system cash:", err);
@@ -65,7 +103,12 @@ export default function TutupKasPage() {
   useEffect(() => {
     getCashSales();
     fetchClosings();
-  }, []);
+    const unsub = subscribeErpDataChanges(() => {
+      getCashSales();
+      fetchClosings();
+    });
+    return () => unsub();
+  }, [isOwner, activeBranch?.name]);
 
   const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,6 +135,7 @@ export default function TutupKasPage() {
       setTimeout(() => setSuccessMsg(false), 3000);
       fetchClosings();
       getCashSales();
+      notifyErpDataChanged('shift');
       setActualCashInput("0");
       setNotes("");
     } catch (err: any) {
@@ -168,18 +212,64 @@ export default function TutupKasPage() {
                 {isSubmitting ? "Menyimpan..." : "Kirim Tutup Kas"}
               </Button>
             </form>
+
+            {todayWaText && (
+              <div className="pt-4 border-t border-gray-100 dark:border-gray-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Laporan Tutup Shift WhatsApp (Sinkron Sistem)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try { await navigator.clipboard.writeText(todayWaText); } catch {}
+                        setCopiedWa(true);
+                        setTimeout(() => setCopiedWa(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 text-[11px] font-bold hover:bg-gray-50"
+                    >
+                      {copiedWa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      {copiedWa ? "Tersalin" : "Salin WA"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(todayWaText)}`, "_blank", "noopener,noreferrer")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                    >
+                      <MessageCircle className="h-3 w-3" /> Kirim WA
+                    </button>
+                  </div>
+                </div>
+                <pre className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 text-[10px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-gray-700 dark:text-gray-300">
+                  {todayWaText}
+                </pre>
+              </div>
+            )}
           </CardContent>
         </Card>
 
         {/* Right Column: Riwayat */}
         <Card className="rounded-xl border-gray-200 dark:border-gray-800 shadow-sm overflow-hidden border flex flex-col">
-          <div className="px-6 py-5 border-b border-gray-100 dark:border-gray-800/50 bg-gray-50 dark:bg-[#1e2329]/50">
+          <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800/50 bg-gray-50 dark:bg-[#1e2329]/50 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">Riwayat Tutup Kas</h2>
+            <div className="flex items-center gap-1.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg px-2 py-1">
+              <Calendar className="h-3.5 w-3.5 text-gray-400" />
+              <input
+                type="date"
+                value={filterDate}
+                onChange={(e) => setFilterDate(e.target.value)}
+                className="text-xs bg-transparent focus:outline-none"
+              />
+              {filterDate && (
+                <button type="button" onClick={() => setFilterDate("")} className="text-[11px] font-bold text-red-500 px-1">✕</button>
+              )}
+            </div>
           </div>
           <CardContent className="p-0 flex-1">
-            {closings.length === 0 ? (
+            {closings.filter((c) => !filterDate || toLocalDateKey(c.rawDate) === filterDate).length === 0 ? (
               <div className="flex items-center justify-center p-12 text-gray-400 font-medium">
-                Belum ada data rekonsiliasi shift.
+                Belum ada data rekonsiliasi shift pada filter ini.
               </div>
             ) : (
               <Table>
@@ -193,7 +283,7 @@ export default function TutupKasPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {closings.map((c) => (
+                  {closings.filter((c) => !filterDate || toLocalDateKey(c.rawDate) === filterDate).map((c) => (
                     <TableRow key={c.id} className="border-b border-gray-50">
                       <TableCell className="py-3.5 px-4 font-semibold text-xs text-gray-700 dark:text-gray-300">
                         {c.timestamp}

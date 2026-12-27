@@ -4,11 +4,12 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Trash2, RotateCw, ArrowDownRight, ArrowUpRight, ArrowLeftRight } from "lucide-react";
+import { Trash2, RotateCw, ArrowDownRight, ArrowUpRight, ArrowLeftRight, Calendar, Search } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId, fetchAllPages, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/components/providers/auth-provider";
+import { toLocalDateKey } from "@/lib/sales-history";
 
 type CashRegister = {
   id: string;
@@ -36,6 +37,8 @@ export default function CashflowPage() {
   const [flows, setFlows] = useState<CashFlow[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState<"ALL" | "IN" | "OUT">("ALL");
+  const [filterDate, setFilterDate] = useState("");
+  const [searchFlow, setSearchFlow] = useState("");
 
   // Modals
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
@@ -61,6 +64,8 @@ export default function CashflowPage() {
 
   useEffect(() => {
     fetchData();
+    const unsub = subscribeErpDataChanges(() => fetchData());
+    return () => unsub();
   }, []);
 
   const fetchData = async () => {
@@ -74,20 +79,23 @@ export default function CashflowPage() {
         regQuery = regQuery.or(`branch_id.eq.${branchId},branch_id.is.null`);
       }
 
-      // 2. Ambil riwayat arus kas (sesuai cabang aktif atau global/null)
-      let flowQuery = supabase
-        .from('cash_flows')
-        .select('*, cash_registers(name, branch_id)')
-        .order('created_at', { ascending: false })
-        .limit(150);
-      if (branchId) {
-        flowQuery = flowQuery.or(`branch_id.eq.${branchId},branch_id.is.null`);
-      }
-
-      const [regRes, flowRes] = await Promise.all([regQuery, flowQuery]);
+      // 2. Ambil seluruh riwayat arus kas (tanpa batas 150 baris)
+      const [regRes, flowRows] = await Promise.all([
+        regQuery,
+        fetchAllPages<CashFlow>((from, to) => {
+          let flowQuery = supabase
+            .from('cash_flows')
+            .select('*, cash_registers(name, branch_id)')
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          if (branchId) {
+            flowQuery = flowQuery.or(`branch_id.eq.${branchId},branch_id.is.null`);
+          }
+          return flowQuery as any;
+        }),
+      ]);
 
       if (regRes.error) console.error("Error cash_registers:", regRes.error);
-      if (flowRes.error) console.error("Error cash_flows:", flowRes.error);
 
       const regList = regRes.data || [];
       setRegisters(regList);
@@ -95,7 +103,7 @@ export default function CashflowPage() {
         setSelectedRegisterId(regList[0].id);
       }
 
-      setFlows((flowRes.data as any) || []);
+      setFlows(flowRows || []);
     } catch (err) {
       alert(friendlyError(err));
     } finally {
@@ -241,6 +249,7 @@ export default function CashflowPage() {
       setFlowAmount("");
       setFlowDescription("");
       await fetchData();
+      notifyErpDataChanged('cashflow');
     } catch (err) {
       alert(friendlyError(err));
     } finally {
@@ -343,6 +352,7 @@ export default function CashflowPage() {
       setMutasiAmount("");
       setMutasiDesc("");
       await fetchData();
+      notifyErpDataChanged('cashflow');
     } catch (err) {
       alert(friendlyError(err));
     } finally {
@@ -381,8 +391,15 @@ export default function CashflowPage() {
   };
 
   const filteredFlows = flows.filter(f => {
-    if (filterType === "ALL") return true;
-    return f.flow_type === filterType;
+    if (filterType !== "ALL" && f.flow_type !== filterType) return false;
+    if (filterDate && toLocalDateKey(f.created_at) !== filterDate) return false;
+    const q = searchFlow.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (f.category || "").toLowerCase().includes(q) ||
+      (f.description || "").toLowerCase().includes(q) ||
+      (f.cash_registers?.name || "").toLowerCase().includes(q)
+    );
   });
 
   return (
@@ -458,7 +475,29 @@ export default function CashflowPage() {
             <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">Histori Transaksi Kas</h2>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Catatan seluruh arus kas masuk, pengeluaran, dan mutasi saldo.</p>
           </div>
-          <div className="flex items-center gap-2 self-end sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-gray-400 absolute left-2.5 top-2.5" />
+              <input
+                type="text"
+                value={searchFlow}
+                onChange={(e) => setSearchFlow(e.target.value)}
+                placeholder="Cari kategori / ket..."
+                className="pl-8 pr-2.5 py-1.5 text-xs bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg w-40"
+              />
+            </div>
+            <div className="flex items-center gap-1 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-lg px-2 py-1">
+              <Calendar className="h-3.5 w-3.5 text-gray-400" />
+              <input
+                type="date"
+                value={filterDate}
+                onChange={(e) => setFilterDate(e.target.value)}
+                className="text-xs bg-transparent focus:outline-none"
+              />
+              {filterDate && (
+                <button type="button" onClick={() => setFilterDate("")} className="text-[11px] font-bold text-red-500 px-1">✕</button>
+              )}
+            </div>
             <div className="flex bg-gray-200 dark:bg-[#2a303c] p-0.5 rounded-lg text-xs font-semibold">
               <button
                 type="button"

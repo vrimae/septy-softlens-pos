@@ -1,4 +1,5 @@
 import { supabase } from '../supabase/client';
+import { fetchAllPages } from '../supabase/db';
 
 export const auditService = {
   async log(activity: string, details?: { tableName?: string, recordId?: string, before?: any, after?: any, reason?: string }) {
@@ -31,13 +32,12 @@ export const auditService = {
   },
 
   async getLogs() {
-    const { data, error } = await supabase
-      .from('audit_logs')
-      .select('*, profiles(full_name, role)')
-      .order('created_at', { ascending: false })
-      .limit(100);
-      
-    if (error) throw error;
-    return data;
+    return await fetchAllPages<any>((from, to) =>
+      supabase
+        .from('audit_logs')
+        .select('*, profiles(full_name, role)')
+        .order('created_at', { ascending: false })
+        .range(from, to) as any
+    );
   }
 };

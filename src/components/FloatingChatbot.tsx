@@ -221,9 +221,28 @@ export function FloatingChatbot() {
 
   const getSystemContext = async () => {
     try {
-      // 1. Basic Stats
-      const { data: statsData } = await supabase.rpc('get_dashboard_stats', { p_branch_id: activeBranch?.id || null });
-      const stats = statsData?.[0] || { total_transactions: 0, total_revenue: 0, gross_profit: 0 };
+      // 1. Basic Stats (sinkron penuh dengan Laba Rugi, HPP, & Arsip Mutasi Stok)
+      const now = new Date();
+      const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+      const [{ data: statsData }, monthRes] = await Promise.all([
+        supabase.rpc('get_dashboard_stats', { p_branch_id: activeBranch?.id || null }),
+        import('@/lib/services/reports.service').then((m) =>
+          m.reportsService.getDashboardMetrics({
+            startDate: monthStart,
+            endDate: todayStr,
+            branchId: activeBranch?.id || null,
+          })
+        ),
+      ]);
+
+      const statsObj = Array.isArray(statsData) ? statsData[0] : statsData;
+      const totalTrx = monthRes?.total_transactions ?? Number(statsObj?.transaksi || 0);
+      const totalRev = monthRes?.gross_sales ?? Number(statsObj?.omzet || 0);
+      const grossProfit = monthRes?.gross_profit ?? Number(statsObj?.laba || 0);
+      const operatingExp = monthRes?.operating_expenses ?? 0;
+      const netProfit = monthRes?.net_profit ?? grossProfit;
       
       // 2. Daily Sales (last 30 days)
       const thirtyDaysAgo = new Date();
@@ -259,9 +278,11 @@ export function FloatingChatbot() {
 
       return `Konteks Data ERP (Real-Time per ${new Date().toLocaleDateString('id-ID')}):
 Cabang Aktif: ${activeBranch?.name || 'Pusat'}
-Total Transaksi Bulan Ini: ${stats.total_transactions}
-Total Omzet Bulan Ini: Rp ${stats.total_revenue}
-Laba Kotor Bulan Ini: Rp ${stats.gross_profit}
+Total Transaksi Bulan Ini: ${totalTrx}
+Total Omzet Bulan Ini: Rp ${Math.round(totalRev).toLocaleString('id-ID')}
+Laba Kotor Bulan Ini: Rp ${Math.round(grossProfit).toLocaleString('id-ID')}
+Beban Operasional Bulan Ini: Rp ${Math.round(operatingExp).toLocaleString('id-ID')}
+Laba / Rugi Bersih Bulan Ini: Rp ${Math.round(netProfit).toLocaleString('id-ID')}
 
 Data Penjualan Harian (30 hari terakhir):
 ${dailyText || 'Belum ada penjualan'}

@@ -42,26 +42,7 @@ export default function SlowMovingPage() {
         }));
         setItems(mapped);
       } else {
-        setItems([
-          {
-            id: "1",
-            name: "Softlens Violet Cosmic 14.5mm",
-            code: "SFT-VIO-01",
-            stock: 14,
-            age: "45 Hari",
-            lastSold: "22 Agu 2026",
-            costStuck: 350000,
-          },
-          {
-            id: "2",
-            name: "Pembersih Softlens 30ml Travel",
-            code: "CLN-TRV-30",
-            stock: 20,
-            age: "35 Hari",
-            lastSold: "01 Sep 2026",
-            costStuck: 240000,
-          },
-        ]);
+        setItems([]);
       }
     } catch (err) {
       console.error(err);

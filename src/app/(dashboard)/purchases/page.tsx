@@ -3,11 +3,12 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Printer, RefreshCw, Trash2, Search } from "lucide-react";
+import { Plus, Printer, RefreshCw, Trash2, Search, Calendar } from "lucide-react";
 import { ReceiptDocument } from "@/lib/receipt";
 import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, friendlyError, notifyErpDataChanged } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, friendlyError, notifyErpDataChanged, fetchAllPages } from "@/lib/supabase/db";
+import { toLocalDateKey } from "@/lib/sales-history";
 import {
   Dialog,
   DialogContent,
@@ -20,6 +21,7 @@ type PurchaseOrder = {
   poNumber: string;
   supplier: string;
   invoice: string;
+  rawDate: string;
   date: string;
   status: "LUNAS" | "UTANG" | "PENDING";
   paymentMethod: string;
@@ -37,6 +39,8 @@ type POItem = {
 export default function PurchasesPage() {
   const [purchases, setPurchases] = useState<PurchaseOrder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchPo, setSearchPo] = useState("");
+  const [filterDate, setFilterDate] = useState("");
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [supplier, setSupplier] = useState("");
@@ -53,23 +57,26 @@ export default function PurchasesPage() {
   const fetchPurchases = async () => {
     setLoading(true);
     try {
-      let query = supabase.from("purchases").select(`
-          id,
-          po_number,
-          total_cost,
-          debt_balance,
-          payment_status,
-          created_at,
-          supplier:suppliers(name)
-        `);
-      query = scopeBranch(query);
-      const rows = unwrap(await query.order("created_at", { ascending: false }));
+      const rows = await fetchAllPages<any>((from, to) => {
+        let query = supabase.from("purchases").select(`
+            id,
+            po_number,
+            total_cost,
+            debt_balance,
+            payment_status,
+            created_at,
+            supplier:suppliers(name)
+          `);
+        query = scopeBranch(query);
+        return query.order("created_at", { ascending: false }).range(from, to) as any;
+      });
 
       const mapped: PurchaseOrder[] = (rows || []).map((item: any) => ({
         id: item.id,
         poNumber: item.po_number || `PO-${item.id.slice(0, 8)}`,
         supplier: item.supplier?.name || "Supplier Mitra",
         invoice: item.po_number || "-",
+        rawDate: item.created_at,
         date: new Date(item.created_at).toLocaleDateString("id-ID", {
           day: "numeric",
           month: "short",
@@ -220,6 +227,30 @@ export default function PurchasesPage() {
       </div>
 
       <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl shadow-sm overflow-hidden p-1 mt-4">
+        <div className="p-3 border-b border-gray-100 dark:border-gray-800/50 flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="h-4 w-4 text-gray-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchPo}
+              onChange={(e) => setSearchPo(e.target.value)}
+              placeholder="Cari No. PO atau supplier..."
+              className="w-full pl-9 pr-3 py-1.5 text-sm bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg px-2.5 py-1">
+            <Calendar className="h-4 w-4 text-gray-400" />
+            <input
+              type="date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="text-xs bg-transparent focus:outline-none"
+            />
+            {filterDate && (
+              <button type="button" onClick={() => setFilterDate("")} className="text-xs font-bold text-red-500 px-1">✕</button>
+            )}
+          </div>
+        </div>
         <Table>
           <TableHeader>
             <TableRow className="border-b border-gray-100 dark:border-gray-800/50 hover:bg-transparent">
@@ -235,12 +266,12 @@ export default function PurchasesPage() {
               <TableRow>
                 <TableCell colSpan={5} className="h-32 text-center text-gray-500">Memuat data pembelian...</TableCell>
               </TableRow>
-            ) : purchases.length === 0 ? (
+            ) : purchases.filter((po) => (!filterDate || toLocalDateKey(po.rawDate) === filterDate) && (!searchPo.trim() || po.poNumber.toLowerCase().includes(searchPo.trim().toLowerCase()) || po.supplier.toLowerCase().includes(searchPo.trim().toLowerCase()))).length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="h-32 text-center text-gray-500">Belum ada catatan pembelian.</TableCell>
+                <TableCell colSpan={5} className="h-32 text-center text-gray-500">Belum ada catatan pembelian pada filter ini.</TableCell>
               </TableRow>
             ) : (
-              purchases.map((po) => (
+              purchases.filter((po) => (!filterDate || toLocalDateKey(po.rawDate) === filterDate) && (!searchPo.trim() || po.poNumber.toLowerCase().includes(searchPo.trim().toLowerCase()) || po.supplier.toLowerCase().includes(searchPo.trim().toLowerCase()))).map((po) => (
                 <TableRow key={po.id} className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-[#1e2329]/50 transition-colors">
                   <TableCell className="py-4 px-4">
                     <div className="font-bold text-gray-900 dark:text-gray-100">{po.poNumber}</div>

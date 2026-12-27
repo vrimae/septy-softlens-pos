@@ -7,6 +7,9 @@ type RestockCard = {
   id: string;
   code: string;
   name: string;
+  type: string;
+  color: string;
+  sku: string;
   currentStock: number;
   minStock: number | null;
   sold30: number;
@@ -51,6 +54,7 @@ import useSWR from "swr";
 
 export default function AiRestockPage() {
   const [search, setSearch] = useState("");
+  const [filterPriority, setFilterPriority] = useState<"ALL" | "URGENT" | "HABIS">("URGENT");
 
   const fetchRestock = async () => {
     const data: any[] = await reportsService.getAiRestockRecommendations();
@@ -73,6 +77,9 @@ export default function AiRestockPage() {
         id: item.variant_id || item.product_id || String(idx),
         code: item.product_code || "-",
         name: item.product_name || "Produk",
+        type: item.type || "",
+        color: item.color || "",
+        sku: item.sku || "",
         currentStock,
         minStock,
         sold30,
@@ -86,11 +93,19 @@ export default function AiRestockPage() {
   const { data: cards = [], isValidating } = useSWR('restock_list', fetchRestock);
   const loading = !cards.length && isValidating;
 
-  const filtered = cards.filter(
-    (c) =>
-      c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.code.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = cards.filter((c) => {
+    if (filterPriority === "HABIS" && c.currentStock > 0) return false;
+    if (filterPriority === "URGENT" && c.status === "Aman") return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.code.toLowerCase().includes(q) ||
+      c.type.toLowerCase().includes(q) ||
+      c.color.toLowerCase().includes(q) ||
+      c.sku.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-5 max-w-7xl mx-auto pb-10">
@@ -101,14 +116,37 @@ export default function AiRestockPage() {
         </p>
       </div>
 
-      <div className="bg-white dark:bg-[#13151a] border border-gray-100 dark:border-gray-800 rounded-xl shadow-sm p-4">
+      <div className="bg-white dark:bg-[#13151a] border border-gray-100 dark:border-gray-800 rounded-xl shadow-sm p-4 flex flex-col sm:flex-row gap-3">
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Cari produk..."
-          className="w-full px-4 py-2.5 bg-white dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+          placeholder="Cari nama produk, tipe, warna, ukuran/minus, atau kode..."
+          className="flex-1 px-4 py-2.5 bg-white dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
         />
+        <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-800 p-1 bg-gray-50 dark:bg-[#1e2329] text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setFilterPriority("HABIS")}
+            className={`px-3 py-1.5 rounded-md ${filterPriority === "HABIS" ? "bg-rose-600 text-white" : "text-gray-600"}`}
+          >
+            Habis ({cards.filter((c) => c.currentStock <= 0).length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterPriority("URGENT")}
+            className={`px-3 py-1.5 rounded-md ${filterPriority === "URGENT" ? "bg-amber-600 text-white" : "text-gray-600"}`}
+          >
+            Habis &amp; Menipis ({cards.filter((c) => c.status !== "Aman").length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterPriority("ALL")}
+            className={`px-3 py-1.5 rounded-md ${filterPriority === "ALL" ? "bg-slate-900 text-white" : "text-gray-600"}`}
+          >
+            Semua ({cards.length})
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -128,6 +166,11 @@ export default function AiRestockPage() {
                   <div className="min-w-0">
                     <p className="text-[10px] uppercase tracking-wide text-gray-500">{c.code}</p>
                     <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">{c.name}</h3>
+                    {(c.type || c.color || c.sku) && (
+                      <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                        {[c.type, c.color, c.sku].filter(Boolean).join(" • ")}
+                      </p>
+                    )}
                   </div>
                   <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${style.badge}`}>{c.status}</span>
                 </div>

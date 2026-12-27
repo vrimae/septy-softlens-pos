@@ -3,12 +3,13 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Printer, RefreshCw } from "lucide-react";
+import { Plus, Printer, RefreshCw, Calendar, Search } from "lucide-react";
 import { ReceiptDocument } from "@/lib/receipt";
 import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
 import { returnsService } from "@/lib/services";
-import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, fetchAllPages, notifyErpDataChanged } from "@/lib/supabase/db";
+import { toLocalDateKey } from "@/lib/sales-history";
 import {
   Dialog,
   DialogContent,
@@ -19,6 +20,7 @@ import {
 
 type ReturnItem = {
   id: string;
+  rawDate: string;
   date: string;
   originalTrx: string;
   item: string;
@@ -33,6 +35,8 @@ type ReturnItem = {
 export default function ReturnsPage() {
   const [returnsList, setReturnsList] = useState<ReturnItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchRet, setSearchRet] = useState("");
+  const [filterDate, setFilterDate] = useState("");
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [originalTrx, setOriginalTrx] = useState("");
@@ -48,15 +52,18 @@ export default function ReturnsPage() {
   const fetchReturns = async () => {
     setLoading(true);
     try {
-      let query = supabase.from("returns").select(`
-          id, return_number, created_at, return_type, price_difference,
-          sale:sales(invoice_number, receipt_number)
-        `);
-      query = scopeBranch(query);
-      const rows = unwrap(await query.order("created_at", { ascending: false }));
+      const rows = await fetchAllPages<any>((from, to) => {
+        let query = supabase.from("returns").select(`
+            id, return_number, created_at, return_type, price_difference,
+            sale:sales(invoice_number, receipt_number)
+          `);
+        query = scopeBranch(query);
+        return query.order("created_at", { ascending: false }).range(from, to) as any;
+      });
 
       const mapped: ReturnItem[] = (rows || []).map((r: any) => ({
         id: r.return_number || `RET-${r.id.slice(0, 6)}`,
+        rawDate: r.created_at,
         date: new Date(r.created_at).toLocaleDateString("id-ID", {
           day: "numeric", month: "short", year: "numeric",
         }),
@@ -116,6 +123,7 @@ export default function ReturnsPage() {
 
       setIsModalOpen(false);
       fetchReturns();
+      notifyErpDataChanged('returns');
     } catch (err: any) {
       alert(friendlyError(err));
     } finally {
@@ -149,6 +157,30 @@ export default function ReturnsPage() {
       </div>
 
       <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl shadow-sm overflow-hidden p-1 mt-4">
+        <div className="p-3 border-b border-gray-100 dark:border-gray-800/50 flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="h-4 w-4 text-gray-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchRet}
+              onChange={(e) => setSearchRet(e.target.value)}
+              placeholder="Cari ID retur atau No. transaksi asal..."
+              className="w-full pl-9 pr-3 py-1.5 text-sm bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-lg px-2.5 py-1">
+            <Calendar className="h-4 w-4 text-gray-400" />
+            <input
+              type="date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="text-xs bg-transparent focus:outline-none"
+            />
+            {filterDate && (
+              <button type="button" onClick={() => setFilterDate("")} className="text-xs font-bold text-red-500 px-1">✕</button>
+            )}
+          </div>
+        </div>
         <Table>
           <TableHeader>
             <TableRow className="bg-white dark:bg-[#13151a] hover:bg-white dark:bg-[#13151a] border-b-0 border-t border-gray-100 dark:border-gray-800/50">
@@ -162,7 +194,7 @@ export default function ReturnsPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {returnsList.map((r) => (
+            {returnsList.filter((r) => (!filterDate || toLocalDateKey(r.rawDate) === filterDate) && (!searchRet.trim() || r.id.toLowerCase().includes(searchRet.trim().toLowerCase()) || r.originalTrx.toLowerCase().includes(searchRet.trim().toLowerCase()))).map((r) => (
               <TableRow key={r.id} className="border-b border-gray-50 hover:bg-gray-50 dark:hover:bg-[#2a303c] dark:bg-[#1e2329]/50">
                 <TableCell className="px-6 py-4 font-mono font-bold text-slate-900 dark:text-slate-100 text-xs">{r.id}</TableCell>
                 <TableCell className="px-6 py-4 text-xs font-medium text-gray-600 dark:text-gray-400">{r.date}</TableCell>
