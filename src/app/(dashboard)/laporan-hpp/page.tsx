@@ -1074,12 +1074,11 @@ export default function LaporanHppPage() {
                         </TableCell>
                         <TableCell className="px-3 py-2.5 min-w-[200px]">
                           <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">{row.name}</div>
-                          {(row.brand || row.type || row.color || row.sku) && (
+                          {(row.type || row.color || row.sku) && (
                             <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex flex-wrap gap-x-2">
-                              {row.brand && <span>Brand: {row.brand}</span>}
                               {row.type && <span>Tipe: {row.type}</span>}
                               {row.color && <span>Warna: {row.color}</span>}
-                              {row.sku && <span>SKU: {row.sku}</span>}
+                              {row.sku && <span>Ukuran: {row.sku}</span>}
                             </div>
                           )}
                         </TableCell>
@@ -1205,18 +1204,16 @@ export default function LaporanHppPage() {
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-800 text-[11px]">
                     <div>
-                      <span className="text-gray-400 block">SKU</span>
+                      <span className="text-gray-400 block">Tipe Produk</span>
+                      <span className="font-semibold text-gray-800 dark:text-gray-200">{d.type || "-"}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-400 block">Warna / Motif</span>
+                      <span className="font-semibold text-gray-800 dark:text-gray-200">{d.color || "-"}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-400 block">Ukuran / Minus</span>
                       <span className="font-semibold text-gray-800 dark:text-gray-200">{d.sku || "-"}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-400 block">Brand</span>
-                      <span className="font-semibold text-gray-800 dark:text-gray-200">{d.brand || "-"}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-400 block">Tipe / Warna</span>
-                      <span className="font-semibold text-gray-800 dark:text-gray-200">
-                        {[d.type, d.color].filter(Boolean).join(" / ") || "-"}
-                      </span>
                     </div>
                     <div>
                       <span className="text-gray-400 block">Stok Tersedia</span>

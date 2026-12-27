@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator, Copy } from "lucide-react";
+import { Plus, Search, UploadCloud, Edit2, Trash2, Printer, X, CheckCircle2, AlertCircle, Sparkles, RefreshCw, FileSpreadsheet, Zap, MoreHorizontal, ScanBarcode, QrCode, Type, Calculator, Copy, Layers, Palette } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth } from "@/components/providers/auth-provider";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, notifyErpDataChanged, fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
@@ -17,6 +17,16 @@ import useSWR, { mutate as globalMutate } from "swr";
 import { printProductLabel, LabelPaperSize } from "@/lib/receipt";
 import { calculateAutoMemberPrices } from "@/lib/pricing";
 import { formatBarcodeRenderValue, generateRetailBarcode, normalizeScanCode } from "@/lib/barcode";
+import {
+  buildStockOutChecklistText,
+  buildVariantName,
+  buildVariantProductCode,
+  inferProductTypeSchemaKey,
+  PRODUCT_TYPE_SCHEMA_LIST,
+  PRODUCT_TYPE_SCHEMAS,
+  type ProductTypeSchemaKey,
+  type VariantDraftRow,
+} from "@/lib/product-variants";
 
 type Product = {
   id: string;
@@ -307,6 +317,19 @@ export default function ProductsPage() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [openActionRowId, setOpenActionRowId] = useState<string | null>(null);
 
+  // Input Produk Sesuai Tipe & Multi-Varian (Warna / Ukuran / Minus) - Bukan per Merek
+  const [schemaKey, setSchemaKey] = useState<ProductTypeSchemaKey>("softlens_normal");
+  const [entryMode, setEntryMode] = useState<"multi" | "single">("multi");
+  const [selectedPrimaryPresets, setSelectedPrimaryPresets] = useState<string[]>([]);
+  const [selectedSecondaryPresets, setSelectedSecondaryPresets] = useState<string[]>([]);
+  const [customPrimaryInput, setCustomPrimaryInput] = useState("");
+  const [customSecondaryInput, setCustomSecondaryInput] = useState("");
+  const [variantRows, setVariantRows] = useState<VariantDraftRow[]>([]);
+  const [splitSourceProduct, setSplitSourceProduct] = useState<Product | null>(null);
+  const [deductFromParentStock, setDeductFromParentStock] = useState(true);
+  const [isStockCheckModalOpen, setIsStockCheckModalOpen] = useState(false);
+  const [stockCheckModalTab, setStockCheckModalTab] = useState<"HABIS" | "HABIS_DAN_MENIPIS" | "PERLU_WARNA">("HABIS_DAN_MENIPIS");
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
@@ -425,21 +448,27 @@ export default function ProductsPage() {
   const [selectedCategory, setSelectedCategory] = useState("");
   const [selectedTypeFilter, setSelectedTypeFilter] = useState("");
   const [selectedColorFilter, setSelectedColorFilter] = useState("");
-  const [stockStatusFilter, setStockStatusFilter] = useState<"ALL" | "HABIS" | "MENIPIS" | "AMAN">("ALL");
+  const [stockStatusFilter, setStockStatusFilter] = useState<"ALL" | "HABIS" | "MENIPIS" | "AMAN" | "NO_VARIANT">("ALL");
+
+  const productNeedsVariantSpec = (p: any) => !(p.color?.trim() || p.sku?.trim());
 
   const stockCounts = useMemo(() => {
     let habis = 0;
     let menipis = 0;
     let aman = 0;
+    let needsVariant = 0;
     for (const p of products as any[]) {
       const st = Number(p.stock_global || 0);
       const minSt = p.min_stock != null ? Number(p.min_stock) : 5;
       if (st <= 0) habis += 1;
       else if (st <= minSt) menipis += 1;
       else aman += 1;
+      if (productNeedsVariantSpec(p)) needsVariant += 1;
     }
-    return { habis, menipis, aman };
+    return { habis, menipis, aman, needsVariant };
   }, [products]);
+
+  const activeSchema = PRODUCT_TYPE_SCHEMAS[schemaKey];
 
   const distinctTypes = useMemo(() => {
     const set = new Set<string>();
@@ -477,6 +506,7 @@ export default function ProductsPage() {
       if (stockStatusFilter === "HABIS" && st > 0) return false;
       if (stockStatusFilter === "MENIPIS" && (st <= 0 || st > minSt)) return false;
       if (stockStatusFilter === "AMAN" && st <= minSt) return false;
+      if (stockStatusFilter === "NO_VARIANT" && !productNeedsVariantSpec(p)) return false;
 
       if (!q) return true;
 
@@ -894,8 +924,122 @@ export default function ProductsPage() {
     await mutate();
   };
 
+  const resetVariantBuilder = (nextSchemaKey: ProductTypeSchemaKey, defaultType?: string) => {
+    setSchemaKey(nextSchemaKey);
+    setProductType(defaultType ?? PRODUCT_TYPE_SCHEMAS[nextSchemaKey].typeValue);
+    setSelectedPrimaryPresets([]);
+    setSelectedSecondaryPresets([]);
+    setCustomPrimaryInput("");
+    setCustomSecondaryInput("");
+    setVariantRows([]);
+  };
+
+  const togglePresetSelection = (
+    _list: string[],
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    value: string
+  ) => {
+    setter((prev) =>
+      prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value]
+    );
+  };
+
+  const generateVariantRowsFromPresets = () => {
+    const cleanBase = name.trim();
+    if (!cleanBase) {
+      setFormErrors((prev) => ({ ...prev, name: "Isi dulu Nama Seri / Model Dasar sebelum membuat daftar varian." }));
+      return;
+    }
+
+    const customPrimaries = customPrimaryInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const primaries = Array.from(new Set([...selectedPrimaryPresets, ...customPrimaries]));
+
+    const customSecondaries = customSecondaryInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const secondaries = Array.from(new Set([...selectedSecondaryPresets, ...customSecondaries]));
+
+    if (primaries.length === 0 && secondaries.length === 0) {
+      showToast(`Pilih minimal 1 ${activeSchema.primaryLabel} atau ${activeSchema.secondaryLabel}.`);
+      return;
+    }
+
+    const usedCodes = new Set<string>(
+      (products as any[]).map((p) => String(p.product_code || "").trim().toLowerCase()).filter(Boolean)
+    );
+    variantRows.forEach((r) => {
+      if (r.productCode.trim()) usedCodes.add(r.productCode.trim().toLowerCase());
+    });
+
+    const pList = primaries.length > 0 ? primaries : [""];
+    const sList = secondaries.length > 0 ? secondaries : [""];
+
+    const baseCode = productCode.trim() || getCategoryPrefix(
+      categories.find((c: any) => c.id === categoryId)?.name || activeSchema.typeValue,
+      products as any[]
+    );
+    const defaultMin = minStock.trim() || "5";
+
+    const created: VariantDraftRow[] = [];
+    for (const pVal of pList) {
+      for (const sVal of sList) {
+        const duplicate = variantRows.some(
+          (r) => r.primaryValue.toLowerCase() === pVal.toLowerCase() && r.secondaryValue.toLowerCase() === sVal.toLowerCase()
+        );
+        if (duplicate) continue;
+        created.push({
+          tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: buildVariantName(cleanBase, pVal, sVal),
+          primaryValue: pVal,
+          secondaryValue: sVal,
+          productCode: buildVariantProductCode(baseCode, pVal, sVal, usedCodes),
+          stock: "0",
+          minStock: defaultMin,
+        });
+      }
+    }
+
+    if (created.length === 0) {
+      showToast("Semua kombinasi varian yang dipilih sudah ada di daftar.");
+      return;
+    }
+
+    setVariantRows((prev) => [...prev, ...created]);
+    setFormErrors((prev) => ({ ...prev, variants: "" }));
+  };
+
+  const handleAddEmptyVariantRow = () => {
+    const cleanBase = name.trim() || "Produk";
+    const usedCodes = new Set<string>(
+      [...(products as any[]).map((p) => p.product_code), ...variantRows.map((v) => v.productCode)]
+        .map((c) => String(c || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const baseCode = productCode.trim() || "PRD";
+    setVariantRows((prev) => [
+      ...prev,
+      {
+        tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: cleanBase,
+        primaryValue: "",
+        secondaryValue: "",
+        productCode: buildVariantProductCode(baseCode, `V${prev.length + 1}`, "", usedCodes),
+        stock: "0",
+        minStock: minStock.trim() || "5",
+      },
+    ]);
+  };
+
   const handleOpenAddModal = () => {
     setEditingId(null);
+    setSplitSourceProduct(null);
+    setDeductFromParentStock(true);
+    setEntryMode("multi");
+    resetVariantBuilder("softlens_normal", PRODUCT_TYPE_SCHEMAS.softlens_normal.typeValue);
     setProductCode("");
     setIsCodeManual(false);
     setName("");
@@ -907,11 +1051,44 @@ export default function ProductsPage() {
     setIsVipManual(false);
     setStock("0");
     setMinStock("5");
-    setProductType("");
     setColor("");
     setSkuSpec("");
     setCategoryId("");
     setExpiryDate("");
+    setExcelMatchedInfo(null);
+    setMatchedExcelRowForEdit(null);
+    setFormErrors({});
+    setIsModalOpen(true);
+  };
+
+  const handleOpenSplitVariantModal = (p: any) => {
+    const catName = p.categories?.name || "";
+    const inferredKey = inferProductTypeSchemaKey(catName, p.type);
+    setEditingId(null);
+    setSplitSourceProduct(p);
+    setDeductFromParentStock(true);
+    setEntryMode("multi");
+    resetVariantBuilder(inferredKey, p.type || PRODUCT_TYPE_SCHEMAS[inferredKey].typeValue);
+    setProductCode(p.product_code || "");
+    setIsCodeManual(true);
+    setName(p.name || "");
+    setCostPrice(String(p.cost_price || 0));
+    setPriceRegular(String(p.price_regular || 0));
+    setPriceGold(String(p.price_gold || 0));
+    setPriceVip(String(p.price_vip || 0));
+    setIsGoldManual(true);
+    setIsVipManual(true);
+    setStock("0");
+    setMinStock(String(p.min_stock ?? 5));
+    setColor("");
+    setSkuSpec("");
+    let cId = p.category_id || "";
+    if (!cId && catName && categories.length > 0) {
+      const match = categories.find((c: any) => c.name === catName);
+      if (match) cId = match.id;
+    }
+    setCategoryId(cId);
+    setExpiryDate(p.expiry_date ? p.expiry_date.split("T")[0] : "");
     setExcelMatchedInfo(null);
     setMatchedExcelRowForEdit(null);
     setFormErrors({});
@@ -1104,6 +1281,14 @@ export default function ProductsPage() {
     setCategoryId(catId);
     setIsCodeManual(false);
     applyAutofillOrCode(name, catId, true);
+    const cat = categories.find((c: any) => c.id === catId);
+    if (cat?.name) {
+      const inferred = inferProductTypeSchemaKey(cat.name, productType);
+      setSchemaKey(inferred);
+      if (!productType.trim() || PRODUCT_TYPE_SCHEMA_LIST.some((s) => s.typeValue === productType.trim())) {
+        setProductType(PRODUCT_TYPE_SCHEMAS[inferred].typeValue);
+      }
+    }
   };
 
   const handleRegenerateCode = () => {
@@ -1120,6 +1305,10 @@ export default function ProductsPage() {
 
   const handleOpenEditModal = (p: any) => {
     setEditingId(p.id);
+    setSplitSourceProduct(null);
+    setEntryMode("single");
+    const catName = p.categories?.name || "";
+    setSchemaKey(inferProductTypeSchemaKey(catName, p.type));
     setProductCode(p.product_code || "");
     setIsCodeManual(false);
     setName(p.name);
@@ -1196,6 +1385,7 @@ export default function ProductsPage() {
     e.preventDefault();
     const errors: Record<string, string> = {};
 
+    const isMultiCreate = !editingId && entryMode === "multi";
     const cleanName = name.trim();
     const cleanCode = productCode.trim();
     const parsedStock = stock === "" ? 0 : parseInt(stock, 10);
@@ -1203,11 +1393,25 @@ export default function ProductsPage() {
     const parsedCost = parseFloat(costPrice);
     const parsedReg = parseFloat(priceRegular);
 
-    if (!cleanName) errors.name = "Nama / varian produk wajib diisi.";
+    if (!cleanName) errors.name = "Nama seri / produk wajib diisi.";
     if (!categoryId) errors.categoryId = "Kategori barang wajib dipilih.";
-    if (!cleanCode) errors.productCode = "Kode barang wajib diisi.";
-    if (isNaN(parsedStock) || parsedStock < 0) errors.stock = "Stok awal tidak boleh kurang dari 0.";
-    if (isNaN(parsedMinStock) || parsedMinStock < 0) errors.minStock = "Min. stok tidak boleh negatif.";
+    if (!isMultiCreate) {
+      if (!cleanCode) errors.productCode = "Kode barang wajib diisi.";
+      if (isNaN(parsedStock) || parsedStock < 0) errors.stock = "Stok awal tidak boleh kurang dari 0.";
+      if (isNaN(parsedMinStock) || parsedMinStock < 0) errors.minStock = "Min. stok tidak boleh negatif.";
+    } else {
+      if (variantRows.length === 0) {
+        errors.variants = `Buat minimal 1 daftar varian (${activeSchema.primaryLabel} / ${activeSchema.secondaryLabel}) sebelum menyimpan.`;
+      } else {
+        const hasInvalidRow = variantRows.some(
+          (r) => !r.name.trim() || !r.productCode.trim() || Number(r.stock || 0) < 0 || Number(r.minStock || 0) < 0
+        );
+        if (hasInvalidRow) {
+          errors.variants = "Pastikan semua baris varian memiliki nama, kode unik, dan stok ≥ 0.";
+        }
+      }
+    }
+
     if (!costPrice.trim() || isNaN(parsedCost) || parsedCost <= 0) {
       errors.costPrice = "HPP / Modal tidak boleh 0 atau kosong.";
     }
@@ -1236,10 +1440,87 @@ export default function ProductsPage() {
     }
     setFormErrors({});
 
-    const newStock = Math.max(0, parsedStock);
-
     setIsSubmitting(true);
     try {
+      if (isMultiCreate) {
+        const cleanType = productType.trim() || activeSchema.typeValue;
+        const insertPayloads = variantRows.map((row) => ({
+          ...withBranch({
+            product_code: row.productCode.trim(),
+            name: row.name.trim(),
+            type: cleanType,
+            color: row.primaryValue.trim() || null,
+            sku: row.secondaryValue.trim() || null,
+            cost_price: parsedCost,
+            price_regular: parsedReg,
+            price_gold: Math.max(0, parsedGold),
+            price_vip: Math.max(0, parsedVip),
+            stock_global: Math.max(0, parseInt(row.stock || "0", 10) || 0),
+            min_stock: Math.max(0, parseInt(row.minStock || "5", 10) || 0),
+            expiry_date: expiryDate ? expiryDate : null,
+            category_id: categoryId,
+          }),
+        }));
+
+        const createdRows = unwrap(
+          await supabase.from('products').insert(insertPayloads).select('id, stock_global, product_code, name')
+        );
+
+        const movementPayloads = (createdRows || [])
+          .filter((r: any) => Number(r.stock_global || 0) > 0)
+          .map((r: any) =>
+            withBranch({
+              product_id: r.id,
+              movement_type: 'INITIAL',
+              qty_change: Number(r.stock_global),
+              qty_after: Number(r.stock_global),
+              reference_table: 'products',
+              notes: splitSourceProduct
+                ? `Pecah varian dari ${splitSourceProduct.name}`
+                : 'Stok awal varian baru',
+              created_by: getActiveProfileId(),
+            })
+          );
+        if (movementPayloads.length > 0) {
+          unwrap(await supabase.from('stock_movements').insert(movementPayloads));
+        }
+
+        // Jika hasil memecah produk lama (mis. per merek -> per warna), kurangi stok produk induk agar stok total akurat
+        if (splitSourceProduct && deductFromParentStock) {
+          const totalAllocated = insertPayloads.reduce((acc, it) => acc + Number(it.stock_global || 0), 0);
+          if (totalAllocated > 0) {
+            const oldStock = Number(splitSourceProduct.stock_global || 0);
+            const nextParentStock = Math.max(0, oldStock - totalAllocated);
+            const diffParent = nextParentStock - oldStock;
+            unwrap(await supabase.from('products').update({ stock_global: nextParentStock }).eq('id', splitSourceProduct.id));
+            if (diffParent !== 0) {
+              unwrap(await supabase.from('stock_movements').insert(withBranch({
+                product_id: splitSourceProduct.id,
+                movement_type: 'ADJUSTMENT',
+                qty_change: diffParent,
+                qty_after: nextParentStock,
+                reference_table: 'products',
+                notes: `Dipindahkan ke ${insertPayloads.length} varian warna/ukuran`,
+                created_by: getActiveProfileId(),
+              })));
+            }
+          }
+        }
+
+        auditService.log("TAMBAH_BARANG", {
+          tableName: "products",
+          after: { mode: "multi_variant", type: cleanType, count: insertPayloads.length },
+        });
+
+        setIsModalOpen(false);
+        await fetchProducts();
+        await globalMutate('pos_products');
+        notifyErpDataChanged('products');
+        showToast(`${insertPayloads.length} varian produk berhasil disimpan!`);
+        return;
+      }
+
+      const newStock = Math.max(0, parsedStock);
       const payload: any = {
         product_code: cleanCode,
         name: cleanName,
@@ -1334,7 +1615,19 @@ export default function ProductsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
           <Button onClick={handleOpenAddModal} className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm h-11 flex-1 sm:flex-none justify-center">
-            <Plus className="h-4 w-4 mr-2" /> Tambah Produk Baru
+            <Plus className="h-4 w-4 mr-2" /> Tambah Produk / Warna
+          </Button>
+          <Button
+            type="button"
+            onClick={() => {
+              setStockCheckModalTab("HABIS_DAN_MENIPIS");
+              setIsStockCheckModalOpen(true);
+            }}
+            variant="outline"
+            className="border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold shadow-sm h-11 flex-1 sm:flex-none justify-center"
+            title="Cek barang habis & menipis per tipe/warna langsung dari web"
+          >
+            <Layers className="h-4 w-4 mr-1.5 text-rose-600" /> Cek Barang Habis ({stockCounts.habis})
           </Button>
           <input 
             type="file" 
@@ -1420,29 +1713,29 @@ export default function ProductsPage() {
             >
               Stok Aman ({stockCounts.aman})
             </button>
+            <button
+              type="button"
+              onClick={() => setStockStatusFilter("NO_VARIANT")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                stockStatusFilter === "NO_VARIANT"
+                  ? "bg-indigo-600 text-white border-indigo-600"
+                  : "bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
+              }`}
+              title="Produk yang masih diinput per merek tanpa keterangan warna/ukuran"
+            >
+              Perlu Warna/Ukuran ({stockCounts.needsVariant})
+            </button>
           </div>
 
           <button
             type="button"
             onClick={async () => {
-              const urgent = (products as any[]).filter((p) => Number(p.stock_global || 0) <= Number(p.min_stock ?? 5));
-              if (urgent.length === 0) {
-                showToast("Semua stok aman, tidak ada barang habis/menipis.");
-                return;
-              }
-              const lines = [
-                `*DAFTAR BARANG HABIS / MENIPIS (${new Date().toLocaleDateString("id-ID")})*`,
-                ...urgent.map((p) => {
-                  const detail = [p.type, p.color, p.sku].filter(Boolean).join(" / ");
-                  const st = Number(p.stock_global || 0);
-                  return `- [${p.product_code}] ${p.name}${detail ? ` (${detail})` : ""} — Sisa: ${st <= 0 ? "HABIS (0)" : `${st} pcs`}`;
-                }),
-              ];
+              const checklistText = buildStockOutChecklistText(products as any[], "HABIS_DAN_MENIPIS");
               try {
-                await navigator.clipboard.writeText(lines.join("\n"));
-                showToast(`${urgent.length} daftar barang habis/menipis tersalin untuk WA/order!`);
+                await navigator.clipboard.writeText(checklistText);
+                showToast(`Daftar cek barang habis & menipis tersalin untuk WA/order!`);
               } catch {
-                showToast(`${urgent.length} barang perlu restock.`);
+                showToast(`${stockCounts.habis + stockCounts.menipis} barang perlu restock.`);
               }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-200 hover:bg-gray-50"
@@ -1625,7 +1918,7 @@ export default function ProductsPage() {
                   </TableCell>
                   <TableCell className="px-3 py-3 min-w-[160px]">
                     <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">{p.name}</div>
-                    {(p.type || p.color || p.sku) && (
+                    {(p.type || p.color || p.sku) ? (
                       <div className="flex flex-wrap items-center gap-1 mt-1 text-[10px]">
                         {p.type && (
                           <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold border border-indigo-200 dark:border-indigo-800">
@@ -1642,6 +1935,12 @@ export default function ProductsPage() {
                             {p.sku}
                           </span>
                         )}
+                      </div>
+                    ) : (
+                      <div className="mt-1">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-[10px] font-semibold border border-amber-200 dark:border-amber-800">
+                          Belum ada info warna/ukuran
+                        </span>
                       </div>
                     )}
                     {p.is_active === false && (
@@ -1700,6 +1999,14 @@ export default function ProductsPage() {
                   </TableCell>
                   <TableCell className="px-3 py-3 text-right whitespace-nowrap relative">
                     <div className="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSplitVariantModal(p)}
+                        className="text-[11px] font-bold px-2 py-1 rounded-md text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors whitespace-nowrap"
+                        title="Pecah atau tambah varian warna/ukuran/minus dari produk ini"
+                      >
+                        + Warna
+                      </button>
                       <button onClick={() => handleOpenEditModal(p)} className="text-[11px] font-bold px-2 py-1 rounded-md text-blue-600 bg-blue-100 hover:bg-blue-200 transition-colors whitespace-nowrap">
                         Edit
                       </button>
@@ -1717,7 +2024,14 @@ export default function ProductsPage() {
                           <MoreHorizontal className="h-4 w-4" />
                         </button>
                         {openActionRowId === p.id && (
-                          <div className="absolute right-0 mt-1 w-40 bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg z-30 py-1 text-left">
+                          <div className="absolute right-0 mt-1 w-44 bg-white dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg z-30 py-1 text-left">
+                            <button
+                              type="button"
+                              onClick={() => { setOpenActionRowId(null); handleOpenSplitVariantModal(p); }}
+                              className="w-full px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 flex items-center gap-2"
+                            >
+                              <Palette className="h-3.5 w-3.5" /> Pecah Varian / Warna
+                            </button>
                             <button
                               type="button"
                               onClick={() => { setPrintProduct(p); setOpenActionRowId(null); }}
@@ -1753,11 +2067,64 @@ export default function ProductsPage() {
       </div>
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent className={!editingId && entryMode === "multi" ? "sm:max-w-[780px]" : "sm:max-w-[540px]"}>
           <DialogHeader>
-            <DialogTitle>{editingId ? "Edit Barang" : "Tambah Barang Baru"}</DialogTitle>
+            <DialogTitle>
+              {editingId
+                ? "Edit Barang"
+                : splitSourceProduct
+                ? `Pecah Varian Warna / Ukuran: ${splitSourceProduct.name}`
+                : "Tambah Produk Sesuai Tipe & Varian"}
+            </DialogTitle>
           </DialogHeader>
-          <form noValidate onSubmit={handleSubmit} className="space-y-4 pt-4 max-h-[70vh] overflow-y-auto px-1">
+          <form noValidate onSubmit={handleSubmit} className="space-y-4 pt-3 max-h-[75vh] overflow-y-auto px-1">
+            {splitSourceProduct && (
+              <div className="p-3 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs space-y-1.5">
+                <div className="font-bold text-indigo-900 dark:text-indigo-200">
+                  Memecah stok produk induk ({splitSourceProduct.product_code} — Stok Induk saat ini: {splitSourceProduct.stock_global} pcs) ke varian per warna / ukuran.
+                </div>
+                <label className="inline-flex items-center gap-2 text-indigo-800 dark:text-indigo-300 cursor-pointer font-medium">
+                  <input
+                    type="checkbox"
+                    checked={deductFromParentStock}
+                    onChange={(e) => setDeductFromParentStock(e.target.checked)}
+                    className="rounded border-indigo-300"
+                  />
+                  Kurangi stok produk induk otomatis sejumlah total stok varian yang dibuat (agar stok tidak dobel)
+                </label>
+              </div>
+            )}
+
+            {!editingId && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-slate-100 dark:bg-[#1a1f26]">
+                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 px-1">Mode Input:</span>
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode("multi")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      entryMode === "multi"
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
+                    }`}
+                  >
+                    Banyak Warna / Varian Sekaligus
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode("single")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      entryMode === "single"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
+                    }`}
+                  >
+                    1 Varian Tunggal
+                  </button>
+                </div>
+              </div>
+            )}
+
             {matchedExcelRowForEdit && (
               <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg flex items-center justify-between text-xs">
                 <div>
@@ -1778,12 +2145,44 @@ export default function ProductsPage() {
               </div>
             )}
 
+            {/* Pilih Tipe Produk terlebih dahulu (bukan berdasarkan merek) */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1a1f26] border border-gray-200 dark:border-gray-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-gray-800 dark:text-gray-200">
+                  1. Pilih Tipe Produk (menyesuaikan kolom warna / minus / ukuran)
+                </label>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {PRODUCT_TYPE_SCHEMA_LIST.map((sch) => (
+                  <button
+                    key={sch.key}
+                    type="button"
+                    onClick={() => {
+                      setSchemaKey(sch.key);
+                      setProductType(sch.typeValue);
+                      setSelectedPrimaryPresets([]);
+                      setSelectedSecondaryPresets([]);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left border transition-colors ${
+                      schemaKey === sch.key
+                        ? "bg-blue-600 text-white border-blue-600"
+                        : "bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-blue-50/60"
+                    }`}
+                  >
+                    {sch.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nama Produk &amp; Varian *</label>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  {entryMode === "multi" && !editingId ? "Nama Seri / Model Dasar *" : "Nama Produk & Varian *"}
+                </label>
                 <input 
                   type="text" 
-                  placeholder="Cth: Softlens Dubai Brown -1.50"
+                  placeholder={activeSchema.baseNamePlaceholder}
                   value={name} 
                   onChange={(e) => { handleNameChange(e.target.value); setFormErrors(prev => ({ ...prev, name: "" })); }} 
                   className={`w-full px-3 py-2 border rounded-lg ${formErrors.name ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
@@ -1806,104 +2205,346 @@ export default function ProductsPage() {
               </div>
             </div>
 
-            {/* Detail Spesifikasi Produk per Tipe, Warna & Ukuran (bukan per merek) */}
-            <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/60 space-y-2.5">
-              <div className="text-[11px] font-bold text-blue-900 dark:text-blue-200">
-                Spesifikasi Tipe &amp; Varian Produk (agar cek barang habis akurat per warna/ukuran, bukan per merek)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Tipe / Jenis</label>
-                  <input
-                    type="text"
-                    placeholder="Cth: Softlens Minus / Normal"
-                    value={productType}
-                    onChange={(e) => setProductType(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Warna / Motif</label>
-                  <input
-                    type="text"
-                    placeholder="Cth: Brown / Grey / Choco"
-                    value={color}
-                    onChange={(e) => setColor(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Ukuran / Minus</label>
-                  <input
-                    type="text"
-                    placeholder="Cth: Normal / -1.50 / 14.5mm"
-                    value={skuSpec}
-                    onChange={(e) => setSkuSpec(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Kode Barang *</label>
+            {!editingId && entryMode === "multi" ? (
+              <div className="p-3.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/60 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                    2. Pilih {activeSchema.primaryLabel} &amp; {activeSchema.secondaryLabel} ({activeSchema.typeValue})
+                  </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleRegenerateCode}
-                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline font-semibold"
-                      title="Generate kode kategori seperti biasanya (cth: sf-0014)"
-                    >
-                      Auto Kode
-                    </button>
-                    <span className="text-gray-300 dark:text-gray-700 text-[10px]">|</span>
-                    <button
-                      type="button"
-                      onClick={handleGenerateRetailBarcode}
-                      className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
-                      title="Generate barcode 13 digit (899...) agar mudah terbaca semua scanner"
-                    >
-                      Barcode 899
-                    </button>
+                    <span className="text-[11px] text-gray-500">Prefix Kode:</span>
+                    <input
+                      type="text"
+                      value={productCode}
+                      onChange={(e) => { setProductCode(e.target.value); setIsCodeManual(true); }}
+                      placeholder="sf-0014"
+                      className="w-24 px-2 py-1 border rounded bg-white dark:bg-[#1e2329] text-xs font-mono"
+                    />
                   </div>
                 </div>
-                <input 
-                  type="text" 
-                  placeholder="Ketik/scan barcode atau pakai Auto Kode..."
-                  value={productCode} 
-                  onChange={(e) => { handleCodeChange(e.target.value); setFormErrors(prev => ({ ...prev, productCode: "" })); }} 
-                  onKeyDown={(e) => {
-                    // Cegah Enter dari barcode scanner langsung mensubmit form sebelum data lengkap
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                    }
-                  }}
-                  className={`w-full px-3 py-2 border rounded-lg bg-gray-50/50 dark:bg-[#1e2329] font-mono text-sm ${formErrors.productCode ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
-                />
-                {formErrors.productCode && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.productCode}</p>}
-                {excelMatchedInfo && (
-                  <p className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 inline-block animate-pulse"></span>
-                    {excelMatchedInfo}
-                  </p>
+                <p className="text-[11px] text-blue-800/80 dark:text-blue-300/80">{activeSchema.helperText}</p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="bg-white dark:bg-[#13151a] p-2.5 rounded-lg border border-blue-100 dark:border-blue-900/50 space-y-2">
+                    <div className="text-xs font-bold text-gray-800 dark:text-gray-200">{activeSchema.primaryLabel}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeSchema.primaryPresets.map((preset) => {
+                        const active = selectedPrimaryPresets.includes(preset);
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => togglePresetSelection(selectedPrimaryPresets, setSelectedPrimaryPresets, preset)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              active
+                                ? "bg-pink-600 text-white border-pink-600"
+                                : "bg-slate-50 dark:bg-[#1e2329] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      value={customPrimaryInput}
+                      onChange={(e) => setCustomPrimaryInput(e.target.value)}
+                      placeholder={`Custom (${activeSchema.primaryPlaceholder}), pisahkan koma`}
+                      className="w-full px-2.5 py-1.5 border rounded-md text-xs bg-white dark:bg-[#1e2329]"
+                    />
+                  </div>
+
+                  <div className="bg-white dark:bg-[#13151a] p-2.5 rounded-lg border border-blue-100 dark:border-blue-900/50 space-y-2">
+                    <div className="text-xs font-bold text-gray-800 dark:text-gray-200">{activeSchema.secondaryLabel} (Opsional)</div>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {activeSchema.secondaryPresets.map((preset) => {
+                        const active = selectedSecondaryPresets.includes(preset);
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => togglePresetSelection(selectedSecondaryPresets, setSelectedSecondaryPresets, preset)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              active
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 dark:bg-[#1e2329] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="text"
+                      value={customSecondaryInput}
+                      onChange={(e) => setCustomSecondaryInput(e.target.value)}
+                      placeholder={`Custom (${activeSchema.secondaryPlaceholder}), pisahkan koma`}
+                      className="w-full px-2.5 py-1.5 border rounded-md text-xs bg-white dark:bg-[#1e2329]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      onClick={generateVariantRowsFromPresets}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-8 px-3"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 mr-1.5" /> Buat Daftar Varian
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleAddEmptyVariantRow}
+                      className="text-xs font-bold h-8 px-2.5"
+                    >
+                      + Baris Manual
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-gray-600 dark:text-gray-400">Default Min. Stok:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={minStock}
+                      onChange={(e) => setMinStock(e.target.value)}
+                      className="w-16 px-2 py-1 border rounded bg-white dark:bg-[#1e2329] text-xs"
+                    />
+                  </div>
+                </div>
+
+                {formErrors.variants && (
+                  <p className="text-[11px] text-red-600 font-semibold">{formErrors.variants}</p>
+                )}
+
+                {variantRows.length > 0 && (
+                  <div className="overflow-x-auto bg-white dark:bg-[#13151a] border border-blue-200 dark:border-blue-900 rounded-lg">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-[#1a1f26] border-b text-gray-600 dark:text-gray-300">
+                          <th className="p-2 text-left">Nama Produk &amp; Varian</th>
+                          <th className="p-2 text-left">{activeSchema.primaryLabel}</th>
+                          <th className="p-2 text-left">{activeSchema.secondaryLabel}</th>
+                          <th className="p-2 text-left">Kode</th>
+                          <th className="p-2 text-center w-16">Stok</th>
+                          <th className="p-2 text-center w-14">Min</th>
+                          <th className="p-2 text-center w-8"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {variantRows.map((row, idx) => (
+                          <tr key={row.tempId} className="border-b last:border-b-0">
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={row.name}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, name: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-full min-w-[140px] px-2 py-1 border rounded text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={row.primaryValue}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, primaryValue: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-full min-w-[85px] px-2 py-1 border rounded text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={row.secondaryValue}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, secondaryValue: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-full min-w-[85px] px-2 py-1 border rounded text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={row.productCode}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, productCode: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-full min-w-[95px] px-2 py-1 border rounded font-mono text-[11px]"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                value={row.stock}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, stock: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-16 px-1.5 py-1 border rounded text-center text-xs font-bold"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                value={row.minStock}
+                                onChange={(e) => {
+                                  const next = [...variantRows];
+                                  next[idx] = { ...row, minStock: e.target.value };
+                                  setVariantRows(next);
+                                }}
+                                className="w-14 px-1.5 py-1 border rounded text-center text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setVariantRows(variantRows.filter((v) => v.tempId !== row.tempId))}
+                                className="text-red-500 hover:text-red-700 p-1"
+                                title="Hapus varian"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
-              <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Stok Awal *</label>
-                <input type="number" min="0" value={stock} onChange={(e) => { setStock(e.target.value); setFormErrors(prev => ({ ...prev, stock: "" })); }} className={`w-full px-3 py-2 border rounded-lg ${formErrors.stock ? 'border-red-500 ring-1 ring-red-400' : ''}`} />
-                {formErrors.stock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.stock}</p>}
-              </div>
-              <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Min. Stok / Kadaluarsa</label>
-                <div className="grid grid-cols-5 gap-1.5">
-                  <input type="number" min="0" value={minStock} onChange={(e) => { setMinStock(e.target.value); setFormErrors(prev => ({ ...prev, minStock: "" })); }} title="Batas minimal stok sebelum ditandai menipis" placeholder="Min" className="col-span-2 px-2 py-2 border rounded-lg text-sm" />
-                  <input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="col-span-3 px-2 py-2 border rounded-lg text-xs" />
+            ) : (
+              <>
+                {/* Detail Spesifikasi Produk per Tipe, Warna & Ukuran (bukan per merek) */}
+                <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/60 space-y-2.5">
+                  <div className="text-[11px] font-bold text-blue-900 dark:text-blue-200">
+                    Spesifikasi Tipe &amp; Varian Produk (cek barang habis per warna/ukuran, bukan per merek)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Tipe / Jenis</label>
+                      <input
+                        type="text"
+                        placeholder={activeSchema.typeValue}
+                        value={productType}
+                        onChange={(e) => setProductType(e.target.value)}
+                        className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">{activeSchema.primaryLabel}</label>
+                      <input
+                        type="text"
+                        placeholder={activeSchema.primaryPlaceholder}
+                        value={color}
+                        onChange={(e) => setColor(e.target.value)}
+                        className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">{activeSchema.secondaryLabel}</label>
+                      <input
+                        type="text"
+                        placeholder={activeSchema.secondaryPlaceholder}
+                        value={skuSpec}
+                        onChange={(e) => setSkuSpec(e.target.value)}
+                        className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-[#1e2329] text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {activeSchema.primaryPresets.slice(0, 7).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setColor(preset)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                          color.toLowerCase() === preset.toLowerCase()
+                            ? "bg-pink-600 text-white border-pink-600"
+                            : "bg-white dark:bg-[#13151a] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                {formErrors.minStock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.minStock}</p>}
-              </div>
-            </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-sm font-bold text-gray-700 dark:text-gray-300">Kode Barang *</label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleRegenerateCode}
+                          className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                          title="Generate kode kategori seperti biasanya (cth: sf-0014)"
+                        >
+                          Auto Kode
+                        </button>
+                        <span className="text-gray-300 dark:text-gray-700 text-[10px]">|</span>
+                        <button
+                          type="button"
+                          onClick={handleGenerateRetailBarcode}
+                          className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
+                          title="Generate barcode 13 digit (899...) agar mudah terbaca semua scanner"
+                        >
+                          Barcode 899
+                        </button>
+                      </div>
+                    </div>
+                    <input 
+                      type="text" 
+                      placeholder="Ketik/scan barcode atau pakai Auto Kode..."
+                      value={productCode} 
+                      onChange={(e) => { handleCodeChange(e.target.value); setFormErrors(prev => ({ ...prev, productCode: "" })); }} 
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`w-full px-3 py-2 border rounded-lg bg-gray-50/50 dark:bg-[#1e2329] font-mono text-sm ${formErrors.productCode ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
+                    />
+                    {formErrors.productCode && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.productCode}</p>}
+                    {excelMatchedInfo && (
+                      <p className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 inline-block animate-pulse"></span>
+                        {excelMatchedInfo}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Stok Awal *</label>
+                    <input type="number" min="0" value={stock} onChange={(e) => { setStock(e.target.value); setFormErrors(prev => ({ ...prev, stock: "" })); }} className={`w-full px-3 py-2 border rounded-lg ${formErrors.stock ? 'border-red-500 ring-1 ring-red-400' : ''}`} />
+                    {formErrors.stock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.stock}</p>}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Min. Stok / Kadaluarsa</label>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      <input type="number" min="0" value={minStock} onChange={(e) => { setMinStock(e.target.value); setFormErrors(prev => ({ ...prev, minStock: "" })); }} title="Batas minimal stok sebelum ditandai menipis" placeholder="Min" className="col-span-2 px-2 py-2 border rounded-lg text-sm" />
+                      <input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="col-span-3 px-2 py-2 border rounded-lg text-xs" />
+                    </div>
+                    {formErrors.minStock && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.minStock}</p>}
+                  </div>
+                </div>
+              </>
+            )}
             <div>
               <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Harga Pokok (HPP) / Modal *</label>
               <input type="number" min="1" value={costPrice} onChange={(e) => { setCostPrice(e.target.value); setFormErrors(prev => ({ ...prev, costPrice: "" })); }} className={`w-full px-3 py-2 border rounded-lg bg-gray-50 dark:bg-[#1e2329] ${formErrors.costPrice ? 'border-red-500 ring-1 ring-red-400' : ''}`} placeholder="Contoh: 25000" />
@@ -2466,6 +3107,178 @@ export default function ProductsPage() {
 
           <DialogFooter className="mt-4 pt-2 border-t">
             <Button type="button" variant="outline" onClick={() => setIsSyncMemberModalOpen(false)}>
+              Tutup
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Cek Barang Habis & Menipis di Web (Dikelompokkan per Tipe & Warna, Bukan Merek) */}
+      <Dialog open={isStockCheckModalOpen} onOpenChange={setIsStockCheckModalOpen}>
+        <DialogContent className="sm:max-w-[780px] max-h-[85vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Layers className="h-5 w-5 text-rose-600" />
+              Cek Barang Habis &amp; Menipis (Per Tipe, Warna &amp; Ukuran)
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setStockCheckModalTab("HABIS_DAN_MENIPIS")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                  stockCheckModalTab === "HABIS_DAN_MENIPIS"
+                    ? "bg-rose-600 text-white border-rose-600"
+                    : "bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                }`}
+              >
+                Habis &amp; Menipis ({stockCounts.habis + stockCounts.menipis})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockCheckModalTab("HABIS")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                  stockCheckModalTab === "HABIS"
+                    ? "bg-red-700 text-white border-red-700"
+                    : "bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                }`}
+              >
+                Hanya Stok Habis / 0 ({stockCounts.habis})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockCheckModalTab("PERLU_WARNA")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                  stockCheckModalTab === "PERLU_WARNA"
+                    ? "bg-indigo-600 text-white border-indigo-600"
+                    : "bg-white dark:bg-[#13151a] text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                }`}
+              >
+                Belum Ada Warna/Ukuran ({stockCounts.needsVariant})
+              </button>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={async () => {
+                const txt = buildStockOutChecklistText(
+                  products as any[],
+                  stockCheckModalTab === "HABIS" ? "HABIS" : "HABIS_DAN_MENIPIS"
+                );
+                try {
+                  await navigator.clipboard.writeText(txt);
+                  showToast("Checklist barang habis & menipis disalin untuk WA!");
+                } catch {
+                  showToast("Checklist siap.");
+                }
+              }}
+              className="text-xs font-bold h-8"
+            >
+              <Copy className="h-3.5 w-3.5 mr-1.5 text-rose-600" /> Salin Checklist WA
+            </Button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-2 py-2 pr-1">
+            {(() => {
+              const items = (products as any[]).filter((p) => {
+                const st = Number(p.stock_global || 0);
+                const min = p.min_stock != null ? Number(p.min_stock) : 5;
+                if (stockCheckModalTab === "HABIS") return st <= 0;
+                if (stockCheckModalTab === "PERLU_WARNA") return productNeedsVariantSpec(p);
+                return st <= min;
+              });
+
+              if (items.length === 0) {
+                return (
+                  <div className="text-center py-12 text-sm text-gray-500">
+                    Tidak ada item pada daftar ini.
+                  </div>
+                );
+              }
+
+              return items.map((p: any) => {
+                const st = Number(p.stock_global || 0);
+                const min = p.min_stock != null ? Number(p.min_stock) : 5;
+                const needsColor = productNeedsVariantSpec(p);
+                return (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-slate-50/70 dark:bg-[#1a1f26]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[11px] font-bold text-gray-500">{p.product_code}</span>
+                        <span className="font-bold text-xs text-gray-900 dark:text-gray-100">{p.name}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-gray-200/70 dark:bg-gray-800 text-[10px] font-semibold text-gray-700 dark:text-gray-300">
+                          {p.type || p.categories?.name || "Umum"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
+                        {p.color ? (
+                          <span className="px-1.5 py-0.5 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-semibold border border-pink-200 dark:border-pink-800">
+                            Warna: {p.color}
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                            • Warna belum dipecah
+                          </span>
+                        )}
+                        {p.sku && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                            Ukuran/Minus: {p.sku}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          st <= 0
+                            ? "bg-rose-100 text-rose-700"
+                            : st <= min
+                            ? "bg-amber-100 text-amber-700"
+                            : "bg-emerald-100 text-emerald-700"
+                        }`}
+                      >
+                        {st <= 0 ? "HABIS (0)" : `Sisa ${st}/${min}`}
+                      </span>
+                      {needsColor && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsStockCheckModalOpen(false);
+                            handleOpenSplitVariantModal(p);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white"
+                        >
+                          + Pecah Warna
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsStockCheckModalOpen(false);
+                          setAdjustProduct(p);
+                          setAdjustQty("");
+                          setAdjustNote("Restock barang habis");
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-800"
+                      >
+                        + Stok
+                      </button>
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+
+          <DialogFooter className="pt-2 border-t">
+            <Button type="button" variant="outline" onClick={() => setIsStockCheckModalOpen(false)}>
               Tutup
             </Button>
           </DialogFooter>

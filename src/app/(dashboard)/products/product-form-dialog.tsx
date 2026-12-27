@@ -122,16 +122,16 @@ export function ProductFormDialog({ isOpen, onClose, product, onSuccess }: Produ
             
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="brand">Merek</Label>
-                <Input id="brand" value={formData.brand} onChange={(e) => setFormData({...formData, brand: e.target.value})} />
+                <Label htmlFor="type">Tipe / Jenis</Label>
+                <Input id="type" placeholder="Softlens / Eyelash / Nails" value={formData.type} onChange={(e) => setFormData({...formData, type: e.target.value})} />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="type">Tipe</Label>
-                <Input id="type" placeholder="Color/Clear" value={formData.type} onChange={(e) => setFormData({...formData, type: e.target.value})} />
+                <Label htmlFor="color">Warna / Motif</Label>
+                <Input id="color" placeholder="Brown / Grey / Black" value={formData.color} onChange={(e) => setFormData({...formData, color: e.target.value})} />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="color">Warna</Label>
-                <Input id="color" value={formData.color} onChange={(e) => setFormData({...formData, color: e.target.value})} />
+                <Label htmlFor="sku_spec">Ukuran / Minus</Label>
+                <Input id="sku_spec" placeholder="Normal / -1.50 / 12mm" value={formData.sku} onChange={(e) => setFormData({...formData, sku: e.target.value})} />
               </div>
             </div>
 
