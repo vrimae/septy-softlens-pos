@@ -44,10 +44,10 @@ export const reportsService = {
   }): Promise<FullDashboardMetrics> {
     try {
       const startIso = options?.startDate
-        ? new Date(`${options.startDate}T00:00:00`).toISOString()
+        ? new Date(`${options.startDate}T00:00:00+07:00`).toISOString()
         : '';
       const endIso = options?.endDate
-        ? new Date(`${options.endDate}T23:59:59.999`).toISOString()
+        ? new Date(`${options.endDate}T23:59:59.999+07:00`).toISOString()
         : '';
 
       const [salesRows, movementRows, cashFlowRows] = await Promise.all([

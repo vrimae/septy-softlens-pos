@@ -3,10 +3,16 @@
 import { useAuth } from "@/components/providers/auth-provider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { CheckCircle2, Trash2, RotateCcw } from "lucide-react";
+import { CheckCircle2, Trash2, RotateCcw, Copy, Check, MessageCircle, ArrowRight } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/lib/supabase/client";
+import { subscribeErpDataChanges } from "@/lib/supabase/db";
+import { reportsService } from "@/lib/services";
+import type { FullDashboardMetrics } from "@/lib/services/reports.service";
+import { buildWhatsappReportText } from "@/lib/profit-loss";
+import { toLocalDateKey } from "@/lib/sales-history";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +34,10 @@ export default function DashboardPage() {
     chart: [] as any[],
     rankings: [] as any[]
   });
+  const [monthPl, setMonthPl] = useState<FullDashboardMetrics | null>(null);
+  const [todayPl, setTodayPl] = useState<FullDashboardMetrics | null>(null);
+  const [storeName, setStoreName] = useState("Septy Softlens");
+  const [copiedWa, setCopiedWa] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleteSalesMode, setDeleteSalesMode] = useState<boolean>(false);
@@ -45,17 +55,40 @@ export default function DashboardPage() {
 
   const fetchStats = useCallback(async () => {
     try {
-      const { data, error } = await supabase.rpc('get_dashboard_stats', { p_branch_id: activeBranch?.id || null });
-      if (!error && data) {
+      const now = new Date();
+      const todayKey = toLocalDateKey(now);
+      const monthStartKey = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
+      const branchId = activeBranch?.id || null;
+
+      const [rpcRes, monthMetrics, todayMetrics, storeRes] = await Promise.all([
+        supabase.rpc('get_dashboard_stats', { p_branch_id: branchId }),
+        reportsService.getDashboardMetrics({ startDate: monthStartKey, endDate: todayKey, branchId }),
+        reportsService.getDashboardMetrics({ startDate: todayKey, endDate: todayKey, branchId }),
+        supabase.from("store_settings").select("store_name").limit(1).maybeSingle(),
+      ]);
+
+      if (!rpcRes.error && rpcRes.data) {
+        const data = rpcRes.data;
         setStats({
-          omzet: Number(data.omzet) || 0,
-          laba: Number(data.laba) || 0,
-          transaksi: Number(data.transaksi) || 0,
+          omzet: monthMetrics?.gross_sales || Number(data.omzet) || 0,
+          laba: monthMetrics?.gross_profit || Number(data.laba) || 0,
+          transaksi: monthMetrics?.total_transactions || Number(data.transaksi) || 0,
           upselling: Number(data.upselling) || 0,
           chart: data.chart || [],
           rankings: data.rankings || []
         });
+      } else if (monthMetrics) {
+        setStats((prev) => ({
+          ...prev,
+          omzet: monthMetrics.gross_sales,
+          laba: monthMetrics.gross_profit,
+          transaksi: monthMetrics.total_transactions,
+        }));
       }
+
+      if (monthMetrics) setMonthPl(monthMetrics);
+      if (todayMetrics) setTodayPl(todayMetrics);
+      if (storeRes.data?.store_name) setStoreName(storeRes.data.store_name);
     } catch (e) {
       console.error(e);
     }
@@ -64,6 +97,13 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!loading && role === 'owner') {
       fetchStats();
+      const onFocus = () => fetchStats();
+      window.addEventListener('focus', onFocus);
+      const unsub = subscribeErpDataChanges(() => fetchStats());
+      return () => {
+        window.removeEventListener('focus', onFocus);
+        unsub();
+      };
     }
   }, [loading, role, fetchStats]);
 
@@ -179,6 +219,115 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Ringkasan Laba Rugi Otomatis & Sinkron Laporan WA */}
+      {(monthPl || todayPl) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {monthPl && (
+            <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">Laba Rugi Otomatis (Bulan Ini)</h3>
+                  <p className="text-[11px] text-gray-500">Omzet Bersih − HPP − Beban Operasional Kas Keluar</p>
+                </div>
+                <Link href="/laporan-utama" className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:underline">
+                  Detail &amp; Filter <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between py-1 border-b border-gray-100 dark:border-gray-800">
+                  <span className="text-gray-600 dark:text-gray-400">Omzet Penjualan Bersih ({monthPl.total_transactions} struk)</span>
+                  <span className="font-bold text-gray-900 dark:text-gray-100">Rp {Math.round(monthPl.gross_sales).toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-gray-100 dark:border-gray-800">
+                  <span className="text-gray-600 dark:text-gray-400">Modal Barang Terjual (HPP)</span>
+                  <span className="font-semibold text-amber-600">- Rp {Math.round(monthPl.cogs).toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-gray-100 dark:border-gray-800">
+                  <span className="text-gray-600 dark:text-gray-400">Beban Operasional ({monthPl.statement.expenseCount}x kas keluar)</span>
+                  <span className="font-semibold text-rose-600">- Rp {Math.round(monthPl.operating_expenses).toLocaleString('id-ID')}</span>
+                </div>
+                <div className={`flex justify-between items-center p-2.5 rounded-lg font-bold ${monthPl.is_loss ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                  <span>{monthPl.is_loss ? "RUGI BERSIH BULAN INI" : "LABA BERSIH BULAN INI"} ({monthPl.statement.netMarginPercent.toFixed(1)}%)</span>
+                  <span className="text-base">
+                    {monthPl.is_loss ? "-" : ""}Rp {Math.abs(Math.round(monthPl.net_profit)).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {todayPl && (
+            <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">Penjualan Hari Ini (Sinkron Laporan WA)</h3>
+                  <p className="text-[11px] text-gray-500">Angka Web &amp; teks Laporan WhatsApp dihitung dari sumber yang sama</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const txt = buildWhatsappReportText({
+                        storeName,
+                        branchName: activeBranch?.name || "Pusat",
+                        periodLabel: toLocalDateKey(new Date()),
+                        statement: todayPl.statement,
+                        includeProfitLoss: true,
+                      });
+                      try { await navigator.clipboard.writeText(txt); } catch {}
+                      setCopiedWa(true);
+                      setTimeout(() => setCopiedWa(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 text-[11px] font-bold hover:bg-gray-50"
+                  >
+                    {copiedWa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                    {copiedWa ? "Tersalin" : "Salin WA"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txt = buildWhatsappReportText({
+                        storeName,
+                        branchName: activeBranch?.name || "Pusat",
+                        periodLabel: toLocalDateKey(new Date()),
+                        statement: todayPl.statement,
+                        includeProfitLoss: true,
+                      });
+                      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, "_blank", "noopener,noreferrer");
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                  >
+                    <MessageCircle className="h-3 w-3" /> Kirim WA
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30">
+                  <div className="text-[10px] text-gray-500 font-semibold">Omzet Hari Ini</div>
+                  <div className="font-bold text-blue-700 dark:text-blue-300 mt-0.5">Rp {Math.round(todayPl.gross_sales).toLocaleString('id-ID')}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30">
+                  <div className="text-[10px] text-gray-500 font-semibold">Tunai / QRIS</div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    {Math.round(todayPl.statement.paymentBreakdown.tunai).toLocaleString('id-ID')} / {Math.round(todayPl.statement.paymentBreakdown.qris).toLocaleString('id-ID')}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/30">
+                  <div className="text-[10px] text-gray-500 font-semibold">Pengeluaran</div>
+                  <div className="font-bold text-rose-700 dark:text-rose-300 mt-0.5">Rp {Math.round(todayPl.operating_expenses).toLocaleString('id-ID')}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                  <div className="text-[10px] text-gray-500 font-semibold">Laba Bersih Hari Ini</div>
+                  <div className={`font-bold mt-0.5 ${todayPl.is_loss ? "text-rose-600" : "text-slate-900 dark:text-white"}`}>
+                    Rp {Math.round(todayPl.net_profit).toLocaleString('id-ID')}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Line Chart Placeholder */}
       <div className="bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl p-6 shadow-sm">
