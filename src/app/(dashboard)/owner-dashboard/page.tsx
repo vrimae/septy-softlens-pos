@@ -59,7 +59,7 @@ export default function OwnerDashboardPage() {
               .is("deleted_at", null)
               .range(from, to) as any
           ),
-          supabase.from("cash_registers").select("balance"),
+          supabase.from("cash_registers").select("balance").eq("is_active", true),
           fetchAllPages<any>((from, to) =>
             supabase
               .from("purchases")

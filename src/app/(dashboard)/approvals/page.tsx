@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, friendlyError, getActiveProfileId, getActiveBranchId } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, friendlyError, getActiveProfileId, getActiveBranchId, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { Check, X, ChevronDown, CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -64,6 +64,8 @@ export default function ApprovalsPage() {
 
   useEffect(() => {
     fetchApprovals();
+    const unsub = subscribeErpDataChanges(() => fetchApprovals());
+    return () => unsub();
   }, []);
 
   const [expandedCat, setExpandedCat] = useState<string | null>("price");
@@ -107,6 +109,7 @@ export default function ApprovalsPage() {
 
       unwrap(await supabase.from("approvals").update({ status: action, decided_by: getActiveProfileId() }).eq("id", id));
       fetchApprovals();
+      notifyErpDataChanged('cashflow');
     } catch (err) {
       alert(friendlyError(err));
     }

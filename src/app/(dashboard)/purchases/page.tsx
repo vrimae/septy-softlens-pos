@@ -7,7 +7,8 @@ import { Plus, Printer, RefreshCw, Trash2, Search, Calendar } from "lucide-react
 import { ReceiptDocument } from "@/lib/receipt";
 import { ReceiptPrintDialog } from "@/components/receipt-print-dialog";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, friendlyError, notifyErpDataChanged, fetchAllPages } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, friendlyError, notifyErpDataChanged, fetchAllPages, subscribeErpDataChanges } from "@/lib/supabase/db";
+import { mutate as globalMutate } from "swr";
 import { toLocalDateKey } from "@/lib/sales-history";
 import {
   Dialog,
@@ -96,6 +97,8 @@ export default function PurchasesPage() {
 
   useEffect(() => {
     fetchPurchases();
+    const unsub = subscribeErpDataChanges(() => fetchPurchases());
+    return () => unsub();
   }, []);
 
   const handleOpenAdd = () => {
@@ -192,6 +195,8 @@ export default function PurchasesPage() {
 
       setIsModalOpen(false);
       fetchPurchases();
+      await globalMutate('products_list');
+      await globalMutate('pos_products');
       notifyErpDataChanged('purchases');
       alert("Pembelian berhasil dicatat dan stok bertambah!");
     } catch (err: any) {

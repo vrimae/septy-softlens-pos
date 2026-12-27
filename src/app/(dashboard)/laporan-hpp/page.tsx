@@ -195,9 +195,9 @@ export default function LaporanHppPage() {
     if (!silent) setIsLoading(true);
     setSyncError(null);
     try {
-      // Konversi batas tanggal lokal (mis. WIB +07:00) ke ISO UTC agar selaras dengan timestamptz DB.
-      const startIso = startDate ? new Date(`${startDate}T00:00:00`).toISOString() : "";
-      const endIso = endDate ? new Date(`${endDate}T23:59:59.999`).toISOString() : "";
+      // Konversi batas tanggal WIB (+07:00) ke ISO UTC agar selaras penuh dengan timestamptz DB & Laporan Utama.
+      const startIso = startDate ? new Date(`${startDate}T00:00:00+07:00`).toISOString() : "";
+      const endIso = endDate ? new Date(`${endDate}T23:59:59.999+07:00`).toISOString() : "";
 
       const [prodRows, salesRows, movementRows] = await Promise.all([
         fetchAllPages<HppProductRecord>((from, to) => {
@@ -604,13 +604,13 @@ export default function LaporanHppPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-xs">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total Penjualan</span>
+            <span className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total Omzet Bersih</span>
             <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600">
               <TrendingUp className="h-4 w-4" />
             </div>
           </div>
           <div className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
-            {formatRp(salesSummary.totalPenjualan)}
+            {formatRp(salesSummary.totalPenjualan - salesSummary.totalDiskon)}
           </div>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
             <span className="font-bold text-gray-700 dark:text-gray-200">{formatNumber(salesSummary.totalQty)} pcs</span> terjual ({salesSummary.totalSku} SKU)

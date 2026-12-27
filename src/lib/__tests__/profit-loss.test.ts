@@ -16,6 +16,8 @@ test("isOperationalExpenseFlow excludes internal transfers/topups and keeps real
   assert.equal(isOperationalExpenseFlow({ id: "2", flow_type: "OUT", category: "BIAYA LISTRIK", created_at: "2026-12-27" }), true);
   assert.equal(isOperationalExpenseFlow({ id: "3", flow_type: "OUT", category: "MUTASI KELUAR", created_at: "2026-12-27" }), false);
   assert.equal(isOperationalExpenseFlow({ id: "4", flow_type: "OUT", category: "MODAL KAS PENGELUARAN", created_at: "2026-12-27" }), false);
+  assert.equal(isOperationalExpenseFlow({ id: "4b", flow_type: "OUT", category: "BAYAR UTANG SUPPLIER", created_at: "2026-12-27" }), false);
+  assert.equal(isOperationalExpenseFlow({ id: "4c", flow_type: "OUT", category: "PEMBELIAN STOK", created_at: "2026-12-27" }), false);
   assert.equal(isOperationalExpenseFlow({ id: "5", flow_type: "IN", category: "PENJUALAN", created_at: "2026-12-27" }), false);
 });
 

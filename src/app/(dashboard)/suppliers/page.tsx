@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ChevronDown, Plus, CreditCard, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, withBranch, friendlyError } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import {
   Dialog,
   DialogContent,
@@ -78,6 +78,8 @@ export default function SuppliersPage() {
 
   useEffect(() => {
     fetchDebts();
+    const unsub = subscribeErpDataChanges(() => fetchDebts());
+    return () => unsub();
   }, []);
 
   const totalUtangBerjalan = debts.reduce((acc, curr) => acc + curr.remainingDebt, 0);
@@ -126,6 +128,7 @@ export default function SuppliersPage() {
 
       setIsModalOpen(false);
       fetchDebts();
+      notifyErpDataChanged('purchases');
     } catch (err: any) {
       alert(friendlyError(err));
     } finally {
@@ -151,6 +154,7 @@ export default function SuppliersPage() {
       if (res.error) throw res.error;
       alert("Pembayaran cicilan berhasil dicatat!");
       fetchDebts();
+      notifyErpDataChanged('purchases');
     } catch (err: any) {
       alert(friendlyError(err));
     }

@@ -85,6 +85,11 @@ const NON_EXPENSE_OUT_CATEGORIES = new Set([
   "MODAL KAS PENGELUARAN",
   "BATAL PENJUALAN",
   "TRANSFER KAS",
+  "BAYAR UTANG SUPPLIER",
+  "PEMBELIAN STOK",
+  "PURCHASE",
+  "RETUR PENJUALAN",
+  "REFUND PENJUALAN",
 ]);
 
 const toNum = (v: unknown): number => {

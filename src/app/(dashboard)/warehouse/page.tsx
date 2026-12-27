@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Plus, Search, RefreshCw } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { unwrap, scopeBranch, withBranch, friendlyError } from "@/lib/supabase/db";
+import { unwrap, scopeBranch, withBranch, friendlyError, getActiveProfileId, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import {
   Dialog,
   DialogContent,
@@ -68,6 +68,8 @@ export default function WarehousePage() {
 
   useEffect(() => {
     fetchDamagedGoods();
+    const unsub = subscribeErpDataChanges(() => fetchDamagedGoods());
+    return () => unsub();
   }, []);
 
   const totalPcs = items.reduce((acc, curr) => acc + curr.qty, 0);
@@ -112,8 +114,7 @@ export default function WarehousePage() {
       if (prod?.id) {
         const qtyAfter = Math.max(0, (prod.stock_global || 0) - parsedQty);
         unwrap(await supabase.from("products").update({ stock_global: qtyAfter }).eq("id", prod.id));
-        
-        const activeProfile = JSON.parse(localStorage.getItem('activeProfile') || '{}');
+
         unwrap(await supabase.from('stock_movements').insert(withBranch({
           product_id: prod.id, 
           movement_type: 'OUT', 
@@ -121,12 +122,13 @@ export default function WarehousePage() {
           qty_after: qtyAfter,
           reference_table: 'damaged_goods', 
           notes: `Masuk gudang bermasalah: ${issue.trim()}`, 
-          created_by: activeProfile?.id,
+          created_by: getActiveProfileId(),
         })));
       }
 
       setIsModalOpen(false);
       fetchDamagedGoods();
+      notifyErpDataChanged('stock');
     } catch (err: any) {
       alert(friendlyError(err));
     } finally {
@@ -140,8 +142,6 @@ export default function WarehousePage() {
 
     if (confirm(`Ajukan aksi "${actionName}" ke Owner untuk barang ini?`)) {
       try {
-        const activeProfile = JSON.parse(localStorage.getItem('activeProfile') || '{}');
-        
         unwrap(await supabase.from("damaged_goods").update({
           status: "WAITING_APPROVAL",
         }).eq("id", id));
@@ -149,7 +149,7 @@ export default function WarehousePage() {
         unwrap(await supabase.from("approvals").insert(withBranch({
           category: 'DAMAGED_WRITE_OFF',
           title: `Pengajuan ${actionName}: ${item.name}`,
-          requester_id: activeProfile?.id || null,
+          requester_id: getActiveProfileId(),
           details: {
              damaged_goods_id: id,
              action_name: actionName,
