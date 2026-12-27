@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Printer, MessageCircle, Copy, Check, Calendar } from "lucide-react";
+import { Printer, Copy, Check, Calendar } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { unwrap, scopeBranch, withBranch, friendlyError, getActiveBranchId, getActiveProfileId, fetchAllPages, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { ReceiptDocument } from "@/lib/receipt";
@@ -231,13 +231,6 @@ export default function TutupKasPage() {
                     >
                       {copiedWa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
                       {copiedWa ? "Tersalin" : "Salin WA"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(todayWaText)}`, "_blank", "noopener,noreferrer")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
-                    >
-                      <MessageCircle className="h-3 w-3" /> Kirim WA
                     </button>
                   </div>
                 </div>

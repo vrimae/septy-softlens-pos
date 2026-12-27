@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Copy,
   Check,
-  MessageCircle,
   TrendingUp,
   TrendingDown,
   Wallet,
@@ -206,11 +205,6 @@ export default function LaporanUtamaPage() {
     setTimeout(() => setCopiedWa(false), 2000);
   };
 
-  const handleOpenWa = () => {
-    if (!waReportText) return;
-    window.open(`https://wa.me/?text=${encodeURIComponent(waReportText)}`, "_blank", "noopener,noreferrer");
-  };
-
   const handleExportCSV = () => {
     const branchLabel = scopeAllBranches ? "Semua Cabang" : activeBranch?.name || "Pusat";
     const lines = [
@@ -311,14 +305,6 @@ export default function LaporanUtamaPage() {
           >
             {copiedWa ? <Check className="h-3.5 w-3.5 mr-1.5" /> : <Copy className="h-3.5 w-3.5 mr-1.5" />}
             {copiedWa ? "Tersalin!" : "Salin Laporan WA"}
-          </Button>
-          <Button
-            type="button"
-            onClick={handleOpenWa}
-            disabled={!waReportText}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-10"
-          >
-            <MessageCircle className="h-3.5 w-3.5 mr-1.5" /> Kirim WA
           </Button>
           <Button
             type="button"
@@ -554,13 +540,10 @@ export default function LaporanUtamaPage() {
               {waReportText || "Memuat laporan..."}
             </pre>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Button type="button" variant="outline" onClick={handleCopyWa} className="text-xs font-bold">
+          <div>
+            <Button type="button" variant="outline" onClick={handleCopyWa} className="w-full text-xs font-bold">
               {copiedWa ? <Check className="h-3.5 w-3.5 mr-1" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
               {copiedWa ? "Tersalin" : "Salin Teks"}
-            </Button>
-            <Button type="button" onClick={handleOpenWa} className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-              <MessageCircle className="h-3.5 w-3.5 mr-1" /> Kirim WA
             </Button>
           </div>
         </section>

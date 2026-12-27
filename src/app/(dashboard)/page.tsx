@@ -3,7 +3,7 @@
 import { useAuth } from "@/components/providers/auth-provider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { CheckCircle2, Trash2, RotateCcw, Copy, Check, MessageCircle, ArrowRight } from "lucide-react";
+import { CheckCircle2, Trash2, RotateCcw, Copy, Check, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useEffect, useCallback } from "react";
@@ -283,22 +283,6 @@ export default function DashboardPage() {
                   >
                     {copiedWa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
                     {copiedWa ? "Tersalin" : "Salin WA"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const txt = buildWhatsappReportText({
-                        storeName,
-                        branchName: activeBranch?.name || "Pusat",
-                        periodLabel: toLocalDateKey(new Date()),
-                        statement: todayPl.statement,
-                        includeProfitLoss: true,
-                      });
-                      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, "_blank", "noopener,noreferrer");
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
-                  >
-                    <MessageCircle className="h-3 w-3" /> Kirim WA
                   </button>
                 </div>
               </div>
