@@ -2,9 +2,9 @@
 
 import { useState, useEffect } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp } from "lucide-react";
+import { Search, Printer, Eye, RefreshCw, Copy, Check, Trash2, Calendar, UserCheck, Filter, Sparkles, TrendingUp, Info } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
-import { notifyErpDataChanged } from "@/lib/supabase/db";
+import { fetchAllPages, notifyErpDataChanged, subscribeErpDataChanges } from "@/lib/supabase/db";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
@@ -17,37 +17,14 @@ import {
 import useSWR from "swr";
 import { printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
 import { ReceiptTextPreview } from "@/components/receipt-text-preview";
+import {
+  ArchivedHistoryMovement,
+  HistorySaleRecord,
+  mergeSalesWithArchivedHistory,
+  toLocalDateKey,
+} from "@/lib/sales-history";
 
-type SaleTransaction = {
-  id: string;
-  receipt_number: string;
-  created_at: string;
-  total_amount: number;
-  discount_amount?: number | null;
-  payment_method: string;
-  status: string;
-  notes?: string | null;
-  cashier_id?: string | null;
-  cashier?: {
-    id?: string;
-    full_name?: string;
-    role?: string;
-    email?: string;
-  } | null;
-  customers?: { name: string; customer_level?: string | null } | null;
-  customer_id?: string | null;
-  sale_items?: {
-    id: string;
-    qty: number;
-    price_at_sale: number;
-    subtotal: number;
-    products?: { name: string; product_code: string; price_regular?: number | null } | null;
-  }[];
-  sale_payments?: {
-    payment_method: string;
-    amount: number;
-  }[];
-};
+type SaleTransaction = HistorySaleRecord;
 
 export default function RiwayatTransaksiPage() {
   const { role } = useAuth();
@@ -110,21 +87,45 @@ export default function RiwayatTransaksiPage() {
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const fetchTransactions = async () => {
-    const { data, error } = await supabase
-      .from("sales")
-      .select("*, customers(name, customer_level), sale_items(*, products(name, product_code, price_regular)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
-      .order("created_at", { ascending: false });
+  const fetchTransactions = async (): Promise<SaleTransaction[]> => {
+    const [salesRows, movementRows] = await Promise.all([
+      fetchAllPages<any>((from, to) =>
+        supabase
+          .from("sales")
+          .select("*, customers(name, customer_level), sale_items(*, products(name, product_code, price_regular)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
+          .order("created_at", { ascending: false })
+          .range(from, to) as any
+      ),
+      fetchAllPages<ArchivedHistoryMovement>((from, to) =>
+        supabase
+          .from("stock_movements")
+          .select("id, product_id, movement_type, qty_change, reference_table, reference_id, notes, created_by, created_at, products(name, product_code, price_regular), cashier:profiles(id, full_name, role, email)")
+          .in("movement_type", ["SALE", "SALE_CANCEL", "SALE_DELETE"])
+          .order("created_at", { ascending: false })
+          .range(from, to) as any
+      ),
+    ]);
 
-    if (error) throw error;
-    return ((data || []) as any[]).map((s) => ({
+    const normalizedSales = salesRows.map((s) => ({
       ...s,
       receipt_number: s.receipt_number || s.invoice_number,
     })) as SaleTransaction[];
+
+    return mergeSalesWithArchivedHistory(normalizedSales, movementRows);
   };
 
   const { data: transactions = [], isValidating, mutate } = useSWR("sales_history", fetchTransactions);
   const loading = !transactions.length && isValidating;
+
+  useEffect(() => {
+    const onFocus = () => mutate();
+    window.addEventListener("focus", onFocus);
+    const unsub = subscribeErpDataChanges(() => mutate());
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      unsub();
+    };
+  }, [mutate]);
 
   const handleDeleteTransaction = async () => {
     if (!isOwner) {
@@ -259,23 +260,20 @@ export default function RiwayatTransaksiPage() {
 
   // Helper untuk set filter ke Hari Ini
   const handleSetToday = () => {
-    const today = new Date();
-    const yyyy = today.getFullYear();
-    const mm = String(today.getMonth() + 1).padStart(2, "0");
-    const dd = String(today.getDate()).padStart(2, "0");
-    setFilterDate(`${yyyy}-${mm}-${dd}`);
+    setFilterDate(toLocalDateKey(new Date()));
   };
 
   // Filter gabungan: Pencarian, Role, dan Tanggal
   const filtered = transactions.filter((t) => {
     // 1. Filter Pencarian Text
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     const matchesSearch =
-      !search ||
+      !q ||
       t.receipt_number?.toLowerCase().includes(q) ||
       t.customers?.name?.toLowerCase().includes(q) ||
       t.payment_method?.toLowerCase().includes(q) ||
-      t.cashier?.full_name?.toLowerCase().includes(q);
+      t.cashier?.full_name?.toLowerCase().includes(q) ||
+      Boolean(t.sale_items?.some((it) => it.products?.name?.toLowerCase().includes(q)));
 
     // 2. Filter Role
     let matchesRole = true;
@@ -289,18 +287,13 @@ export default function RiwayatTransaksiPage() {
       matchesRole = trxRole === (role || "kasir").toLowerCase();
     }
 
-    // 3. Filter Tanggal per Hari
+    // 3. Filter Tanggal per Hari (sesuai zona waktu lokal WIB)
     let matchesDate = true;
     if (filterDate) {
-      const trxDate = new Date(t.created_at);
-      const yyyy = trxDate.getFullYear();
-      const mm = String(trxDate.getMonth() + 1).padStart(2, "0");
-      const dd = String(trxDate.getDate()).padStart(2, "0");
-      const trxDateStr = `${yyyy}-${mm}-${dd}`;
-      matchesDate = trxDateStr === filterDate;
+      matchesDate = toLocalDateKey(t.created_at) === filterDate;
     }
 
-        // 4. Filter Upselling
+    // 4. Filter Upselling
     let matchesUpselling = true;
     if (filterUpselling === "UPSELLING") {
       matchesUpselling = isUpsellingTrx(t);
@@ -311,6 +304,8 @@ export default function RiwayatTransaksiPage() {
     return matchesSearch && matchesRole && matchesDate && matchesUpselling;
   });
 
+  const archivedShownCount = filtered.filter((t) => t.isArchived).length;
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
@@ -319,10 +314,11 @@ export default function RiwayatTransaksiPage() {
           <p className="text-gray-500 dark:text-gray-400 mt-1">Pantau riwayat penjualan per role, per tanggal, dan cetak ulang struk.</p>
         </div>
         <button
-          onClick={fetchTransactions}
-          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl text-sm font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-[#2a303c] transition-colors shadow-sm self-start"
+          onClick={() => mutate()}
+          disabled={isValidating}
+          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl text-sm font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-[#2a303c] transition-colors shadow-sm self-start disabled:opacity-60"
         >
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Muat Ulang Data
+          <RefreshCw className={`h-4 w-4 ${isValidating ? "animate-spin" : ""}`} /> Muat Ulang Data
         </button>
       </div>
 
@@ -402,6 +398,16 @@ export default function RiwayatTransaksiPage() {
           </div>
         </div>
 
+        {archivedShownCount > 0 && (
+          <div className="mx-4 mt-3 mb-1 flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+            <Info className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              Menampilkan <strong>{archivedShownCount} transaksi arsip</strong> (sebelum batas 100 baris database dihapus) yang dipulihkan dari{" "}
+              <strong>Mutasi Stok</strong>. Rincian item, petugas &amp; waktu transaksi asli tetap tampil, sedangkan total pembayaran diestimasi dari harga reguler produk.
+            </span>
+          </div>
+        )}
+
         <Table>
           <TableHeader>
             <TableRow className="bg-gray-50 dark:bg-[#1e2329]/50 hover:bg-gray-50 dark:hover:bg-[#2a303c] border-b-0 border-t border-gray-100 dark:border-gray-800/50">
@@ -478,12 +484,18 @@ export default function RiwayatTransaksiPage() {
                       {t.customers?.name || "Umum / Regular"}
                     </TableCell>
                     <TableCell className="px-3 py-3 text-center whitespace-nowrap">
-                      <span className="bg-slate-100 dark:bg-[#2a303c] text-blue-700 dark:text-blue-400 font-bold text-[11px] px-2 py-0.5 rounded-md">
+                      <span
+                        className={`font-bold text-[11px] px-2 py-0.5 rounded-md ${
+                          t.isArchived
+                            ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300"
+                            : "bg-slate-100 dark:bg-[#2a303c] text-blue-700 dark:text-blue-400"
+                        }`}
+                      >
                         {t.payment_method}
                       </span>
                     </TableCell>
                     <TableCell className="px-3 py-3 text-right font-semibold text-gray-900 dark:text-gray-100 text-xs whitespace-nowrap">
-                      Rp {t.total_amount?.toLocaleString("id-ID")}
+                      {t.isArchived ? "~" : ""}Rp {t.total_amount?.toLocaleString("id-ID")}
                     </TableCell>
                     <TableCell className="px-3 py-3 text-center whitespace-nowrap">
                       {isUpsellingTrx(t) ? (
@@ -504,7 +516,7 @@ export default function RiwayatTransaksiPage() {
                     </TableCell>
                     <TableCell className="px-3 py-3 text-center whitespace-nowrap">
                       <span className="bg-green-100 dark:bg-green-950/40 text-green-700 dark:text-green-300 font-bold text-[10px] px-2 py-0.5 rounded-full">
-                        {t.status}
+                        {t.isArchived ? "ARSIP" : t.status}
                       </span>
                     </TableCell>
                     <TableCell className="px-3 py-3 text-center whitespace-nowrap">
@@ -523,7 +535,7 @@ export default function RiwayatTransaksiPage() {
                         >
                           <Printer className="h-4 w-4" />
                         </button>
-                        {isOwner && (
+                        {isOwner && !t.isArchived && (
                           <button
                             onClick={() => {
                               setDeleteTarget(t);
@@ -576,6 +588,15 @@ export default function RiwayatTransaksiPage() {
                   {new Date(selectedTrx.created_at).toLocaleString("id-ID")}
                 </p>
               </div>
+
+              {selectedTrx.isArchived && (
+                <div className="flex items-start gap-2 p-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-900 dark:text-amber-200 text-[11px] leading-snug">
+                  <Info className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Transaksi arsip ini dipulihkan dari <strong>Mutasi Stok</strong>. Harga total diestimasi berdasarkan harga reguler produk saat ini.
+                  </span>
+                </div>
+              )}
 
               {isUpsellingTrx(selectedTrx) && (
                 <div className="w-full max-w-full overflow-hidden flex items-center gap-2 p-2.5 bg-gradient-to-r from-amber-50 to-emerald-50 dark:from-amber-950/30 dark:to-emerald-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-900 dark:text-amber-200 text-xs font-bold shadow-xs">
