@@ -21,11 +21,12 @@ import { buildDynamicQris } from "@/lib/qris";
 import { buildReceiptHtml, printReceipt, printReceiptSmartUsb, printReceiptViaBluetooth, ReceiptData, PaperWidth } from "@/lib/receipt";
 import { ReceiptTextPreview } from "@/components/receipt-text-preview";
 import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
-import { findMatchingProduct, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
+import { findAllMatchingProducts, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
 
 type Product = {
   id: string;
   product_code: string;
+  barcode?: string | null;
   name: string;
   type?: string | null;
   color?: string | null;
@@ -143,6 +144,8 @@ export default function PosPage() {
 
   // Tombol upselling manual: dikontrol langsung oleh kasir (tidak otomatis aktif sendiri)
   const [isUpselling, setIsUpselling] = useState<boolean>(false);
+  const [variantPickerMatches, setVariantPickerMatches] = useState<Product[]>([]);
+  const [variantPickerCode, setVariantPickerCode] = useState<string>("");
   const totalItemQty = cart.reduce((acc, it) => acc + (it.qty || 1), 0);
 
   useEffect(() => {
@@ -425,8 +428,8 @@ export default function PosPage() {
     setCart(prev => prev.map(item => item.id === id ? { ...item, qty: newQty } : item));
   };
 
-  const findProductByBarcode = (scannedCode: string): Product | undefined => {
-    return findMatchingProduct(products, scannedCode);
+  const findProductsByBarcode = (scannedCode: string): Product[] => {
+    return findAllMatchingProducts(products, scannedCode);
   };
 
   const findCustomerByBarcode = (scannedCode: string): Customer | undefined => {
@@ -461,10 +464,14 @@ export default function PosPage() {
       return;
     }
 
-    // 2. Cek produk barang di katalog
-    const found = findProductByBarcode(trimmed);
-    if (found) {
-      addToCart(found);
+    // 2. Cek produk barang di katalog (dukung 1 barcode untuk banyak varian/minus)
+    const matches = findProductsByBarcode(trimmed);
+    if (matches.length === 1) {
+      addToCart(matches[0]);
+    } else if (matches.length > 1) {
+      playBeepSound(true);
+      setVariantPickerCode(trimmed);
+      setVariantPickerMatches(matches);
     } else {
       playBeepSound(false);
       showFeedback('error', `Produk / Member dengan kode "${trimmed}" tidak ditemukan.`);
@@ -481,7 +488,7 @@ export default function PosPage() {
     const currentVal = normalizeScanCode(search);
     if (!currentVal) return;
 
-    const hasMatch = Boolean(findCustomerByBarcode(currentVal) || findProductByBarcode(currentVal));
+    const hasMatch = Boolean(findCustomerByBarcode(currentVal) || findProductsByBarcode(currentVal).length > 0);
     if (scanMode === "barcode" || (e.key === "Enter" && hasMatch)) {
       e.preventDefault();
       e.stopPropagation();
@@ -501,7 +508,7 @@ export default function PosPage() {
       }
 
       // Do not intercept if modal is open
-      if (isExpenseModalOpen || isCustomerModalOpen || isCameraScannerOpen || !!receipt) {
+      if (isExpenseModalOpen || isCustomerModalOpen || isCameraScannerOpen || !!receipt || variantPickerMatches.length > 0) {
         return;
       }
 
@@ -957,6 +964,7 @@ export default function PosPage() {
     const matchesSearch = !q || 
       p.name.toLowerCase().includes(q) || 
       p.product_code.toLowerCase().includes(q) ||
+      (p.barcode || "").toLowerCase().includes(q) ||
       (p.type || "").toLowerCase().includes(q) ||
       (p.color || "").toLowerCase().includes(q) ||
       (p.sku || "").toLowerCase().includes(q);
@@ -1190,24 +1198,30 @@ export default function PosPage() {
                   {/* Top row: Code or Barcode on Left, Stock Pill on Right */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {codeDisplayMode === "barcode" && product.product_code && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(product.product_code)) ? (
-                        <div className="bg-white px-1.5 py-0.5 rounded border border-gray-200 max-w-[175px] overflow-hidden">
-                          <Barcode
-                            value={formatBarcodeRenderValue(product.product_code)}
-                            format="CODE128"
-                            width={1.05}
-                            height={22}
-                            fontSize={9}
-                            margin={1}
-                            displayValue={true}
-                            background="transparent"
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
-                          {product.product_code}
-                        </span>
-                      )}
+                      {(() => {
+                        const displayBarcode = (product.barcode || product.product_code || "").trim();
+                        if (codeDisplayMode === "barcode" && displayBarcode && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(displayBarcode))) {
+                          return (
+                            <div className="bg-white px-1.5 py-0.5 rounded border border-gray-200 max-w-[175px] overflow-hidden">
+                              <Barcode
+                                value={formatBarcodeRenderValue(displayBarcode)}
+                                format="CODE128"
+                                width={1.05}
+                                height={22}
+                                fontSize={9}
+                                margin={1}
+                                displayValue={true}
+                                background="transparent"
+                              />
+                            </div>
+                          );
+                        }
+                        return (
+                          <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
+                            {product.product_code}
+                          </span>
+                        );
+                      })()}
                       {cartQty > 0 && (
                         <span className="bg-blue-600 text-white font-bold text-[10px] px-1.5 py-0.2 rounded-full shadow-2xs shrink-0">
                           {cartQty}x
@@ -2354,6 +2368,96 @@ export default function PosPage() {
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setIsCameraScannerOpen(false)} className="w-full">
               Tutup
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Pilih Varian / Minus saat Scan Barcode Bersama */}
+      <Dialog
+        open={variantPickerMatches.length > 0}
+        onOpenChange={(open) => {
+          if (!open) {
+            setVariantPickerMatches([]);
+            setVariantPickerCode("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-[520px] max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <ScanBarcode className="h-5 w-5 text-emerald-600" />
+              Pilih Varian / Minus ({variantPickerCode})
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Ditemukan <strong>{variantPickerMatches.length} varian</strong> dengan barcode yang sama. Klik salah satu varian/minus untuk masuk ke keranjang:
+          </p>
+          <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
+            {variantPickerMatches.map((variant) => {
+              const out = Number(variant.stock_global || 0) <= 0;
+              const unitPrice = getEffectiveUnitPrice(variant, currentCustomer?.customer_level).price;
+              return (
+                <button
+                  key={variant.id}
+                  type="button"
+                  disabled={out}
+                  onClick={() => {
+                    addToCart(variant);
+                    setVariantPickerMatches([]);
+                    setVariantPickerCode("");
+                  }}
+                  className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                    out
+                      ? "opacity-50 cursor-not-allowed bg-gray-50 dark:bg-[#1a1d24] border-gray-200 dark:border-gray-800"
+                      : "bg-white dark:bg-[#13151a] border-gray-200 dark:border-gray-800 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 cursor-pointer"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-sm text-gray-900 dark:text-gray-100 truncate">{variant.name}</p>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
+                      <span className="font-mono text-gray-500">{variant.product_code}</span>
+                      {variant.color && (
+                        <span className="px-1.5 py-0.5 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-semibold">
+                          {variant.color}
+                        </span>
+                      )}
+                      {variant.sku && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold">
+                          {variant.sku}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="font-bold text-sm text-blue-600 dark:text-blue-400">
+                      Rp {Number(unitPrice || 0).toLocaleString("id-ID")}
+                    </p>
+                    <span
+                      className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        out
+                          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+                          : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      }`}
+                    >
+                      {out ? "HABIS" : `Stok: ${variant.stock_global}`}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setVariantPickerMatches([]);
+                setVariantPickerCode("");
+              }}
+              className="w-full"
+            >
+              Batal
             </Button>
           </DialogFooter>
         </DialogContent>

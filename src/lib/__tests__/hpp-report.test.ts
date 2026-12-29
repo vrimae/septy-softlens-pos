@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   aggregateSalesByProduct,
   buildCatalogHppRows,
+  groupHppSalesRowsByProduct,
   reconstructArchivedSalesFromMovements,
   summarizeCatalogHppRows,
   summarizeHppSalesRows,
@@ -217,6 +218,39 @@ test("aggregateSalesByProduct caps oversized promo discounts, avoids double-coun
   assert.equal(p2.penjualan, 90000);
   assert.equal(p2.diskon, 5000);
   assert.equal(p2.laba, 90000 - 5000 - 66000); // 19000
+});
+
+test("groupHppSalesRowsByProduct consolidates minus variants sharing a barcode into 1 row with identical totals", () => {
+  const variantProducts: HppProductRecord[] = [
+    { id: "d1", product_code: "sfm-0019-CHOC-050", barcode: "sfm-0019", name: "Dubai - Choco (-0.50)", color: "Choco", sku: "-0.50", cost_price: 25000, price_regular: 48000, stock_global: 5 },
+    { id: "d2", product_code: "sfm-0019-CHOC-100", barcode: "sfm-0019", name: "Dubai - Choco (-1.00)", color: "Choco", sku: "-1.00", cost_price: 25000, price_regular: 48000, stock_global: 4 },
+  ];
+  const map = new Map(variantProducts.map((p) => [p.id, p]));
+  const sales: HppSaleRecord[] = [
+    {
+      id: "sd1",
+      status: "COMPLETED",
+      created_at: "2026-12-29T05:00:00Z",
+      sale_items: [
+        { product_id: "d1", qty: 2, price_at_sale: 48000, cost_at_sale: 25000, subtotal: 96000 },
+        { product_id: "d2", qty: 1, price_at_sale: 48000, cost_at_sale: 25000, subtotal: 48000 },
+      ],
+    },
+  ];
+
+  const perVariant = aggregateSalesByProduct(sales, map);
+  assert.equal(perVariant.length, 2);
+
+  const grouped = groupHppSalesRowsByProduct(perVariant);
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].name, "Dubai");
+  assert.equal(grouped[0].productCode, "sfm-0019");
+  assert.equal(grouped[0].qtySold, 3);
+  assert.equal(grouped[0].penjualan, 144000);
+  assert.equal(grouped[0].modalHpp, 75000);
+  assert.equal(grouped[0].laba, 69000);
+  assert.equal(grouped[0].stockGlobal, 9);
+  assert.match(grouped[0].variantSummary || "", /Choco -0\.50 \(2\)/);
 });
 
 test("reconstructArchivedSalesFromMovements recovers pruned sales without duplicating active sales or cancelled movements", () => {

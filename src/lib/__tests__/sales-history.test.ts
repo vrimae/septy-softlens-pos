@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildSoldProductsRecap,
+  groupHistoryReceiptItems,
   mergeSalesWithArchivedHistory,
   reconstructArchivedHistoryFromMovements,
   toLocalDateKey,
@@ -105,4 +107,66 @@ test("reconstructArchivedHistoryFromMovements recovers Dec 11 transactions witho
   assert.equal(merged.length, 2);
   assert.equal(merged[0].id, "sale-active-dec27");
   assert.equal(merged[1].id, "sale-dec11-1");
+});
+
+test("groupHistoryReceiptItems & buildSoldProductsRecap merge minus variants sharing a barcode into 1 product row", () => {
+  const multiMinusSales: HistorySaleRecord[] = [
+    {
+      id: "s1",
+      receipt_number: "INV-001",
+      created_at: "2026-12-29T04:00:00Z",
+      total_amount: 96000,
+      payment_method: "TUNAI",
+      status: "COMPLETED",
+      sale_items: [
+        {
+          id: "i1",
+          qty: 1,
+          price_at_sale: 48000,
+          subtotal: 48000,
+          products: { name: "Dubai - Choco (-0.50)", product_code: "sfm-0019-CHOC-050", barcode: "sfm-0019", color: "Choco", sku: "-0.50" },
+        },
+        {
+          id: "i2",
+          qty: 1,
+          price_at_sale: 48000,
+          subtotal: 48000,
+          products: { name: "Dubai - Choco (-1.00)", product_code: "sfm-0019-CHOC-100", barcode: "sfm-0019", color: "Choco", sku: "-1.00" },
+        },
+      ],
+    },
+    {
+      id: "s2",
+      receipt_number: "INV-002",
+      created_at: "2026-12-29T05:00:00Z",
+      total_amount: 48000,
+      payment_method: "QRIS",
+      status: "COMPLETED",
+      sale_items: [
+        {
+          id: "i3",
+          qty: 1,
+          price_at_sale: 48000,
+          subtotal: 48000,
+          products: { name: "Dubai", product_code: "sfm-0019", barcode: "sfm-0019" },
+        },
+      ],
+    },
+  ];
+
+  const groupedReceipt = groupHistoryReceiptItems(multiMinusSales[0].sale_items);
+  assert.equal(groupedReceipt.length, 1);
+  assert.equal(groupedReceipt[0].baseName, "Dubai");
+  assert.equal(groupedReceipt[0].qty, 2);
+  assert.equal(groupedReceipt[0].subtotal, 96000);
+  assert.match(groupedReceipt[0].variantSummary, /Choco -0\.50 ×1/);
+  assert.match(groupedReceipt[0].variantSummary, /Choco -1\.00 ×1/);
+
+  const recap = buildSoldProductsRecap(multiMinusSales);
+  assert.equal(recap.length, 1);
+  assert.equal(recap[0].displayCode, "sfm-0019");
+  assert.equal(recap[0].baseName, "Dubai");
+  assert.equal(recap[0].totalQty, 3);
+  assert.equal(recap[0].totalAmount, 144000);
+  assert.equal(recap[0].transactionCount, 2);
 });

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeEan13CheckDigit,
+  findAllMatchingProducts,
   findMatchingProduct,
   formatBarcodeRenderValue,
   generateRetailBarcode,
@@ -27,6 +28,20 @@ test("findMatchingProduct matches case-insensitive, missing dashes, and EAN/UPC 
   assert.equal(findMatchingProduct(sampleProducts, "08991234567893")?.id, "p2");
   assert.equal(findMatchingProduct(sampleProducts, "8991234567893")?.id, "p2");
   assert.equal(findMatchingProduct(sampleProducts, "ey0052")?.id, "p3");
+});
+
+test("findAllMatchingProducts returns all minus/color variants sharing the same barcode", () => {
+  const sharedVariants = [
+    { id: "d1", product_code: "sfm-0019-CHOC-NORMA", name: "Dubai - Choco (Normal)", barcode: "sfm-0019", sku: "Normal" },
+    { id: "d2", product_code: "sfm-0019-CHOC-050", name: "Dubai - Choco (-0.50)", barcode: "sfm-0019", sku: "-0.50" },
+    { id: "d3", product_code: "sfm-0019-CHOC-075", name: "Dubai - Choco (-0.75)", barcode: "sfm-0019", sku: "-0.75" },
+    { id: "d4", product_code: "sf-0025", name: "Airy", barcode: "sf-0025", sku: null },
+  ];
+  const matches = findAllMatchingProducts(sharedVariants, "SFM-0019");
+  assert.deepEqual(
+    matches.map((m) => m.id),
+    ["d1", "d2", "d3"]
+  );
 });
 
 test("generateRetailBarcode produces valid 13-digit 899 EAN-13 barcode", () => {

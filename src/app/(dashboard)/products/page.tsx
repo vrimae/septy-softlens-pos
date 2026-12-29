@@ -31,6 +31,7 @@ import {
 type Product = {
   id: string;
   product_code: string;
+  barcode?: string | null;
   name: string;
   type?: string | null;
   color?: string | null;
@@ -299,6 +300,7 @@ export default function ProductsPage() {
 
   // Form Fields
   const [productCode, setProductCode] = useState("");
+  const [sharedBarcode, setSharedBarcode] = useState("");
   const [isCodeManual, setIsCodeManual] = useState(false);
   const [name, setName] = useState("");
   const [costPrice, setCostPrice] = useState("0");
@@ -512,12 +514,13 @@ export default function ProductsPage() {
 
       const matchName = (p.name || "").toLowerCase().includes(q);
       const matchCode = (p.product_code || "").toLowerCase().includes(q);
+      const matchBarcode = (p.barcode || "").toLowerCase().includes(q);
       const matchCat = (p.categories?.name || "").toLowerCase().includes(q);
       const matchType = (p.type || "").toLowerCase().includes(q);
       const matchColor = (p.color || "").toLowerCase().includes(q);
       const matchSku = (p.sku || "").toLowerCase().includes(q);
 
-      return matchName || matchCode || matchCat || matchType || matchColor || matchSku;
+      return matchName || matchCode || matchBarcode || matchCat || matchType || matchColor || matchSku;
     });
   }, [products, search, selectedCategory, selectedTypeFilter, selectedColorFilter, stockStatusFilter]);
 
@@ -982,6 +985,9 @@ export default function ProductsPage() {
       categories.find((c: any) => c.id === categoryId)?.name || activeSchema.typeValue,
       products as any[]
     );
+    if (!sharedBarcode.trim()) {
+      setSharedBarcode(baseCode);
+    }
     const defaultMin = minStock.trim() || "5";
 
     const created: VariantDraftRow[] = [];
@@ -1041,6 +1047,7 @@ export default function ProductsPage() {
     setEntryMode("multi");
     resetVariantBuilder("softlens_normal", PRODUCT_TYPE_SCHEMAS.softlens_normal.typeValue);
     setProductCode("");
+    setSharedBarcode("");
     setIsCodeManual(false);
     setName("");
     setCostPrice("");
@@ -1070,6 +1077,7 @@ export default function ProductsPage() {
     setEntryMode("multi");
     resetVariantBuilder(inferredKey, p.type || PRODUCT_TYPE_SCHEMAS[inferredKey].typeValue);
     setProductCode(p.product_code || "");
+    setSharedBarcode(p.barcode || p.product_code || "");
     setIsCodeManual(true);
     setName(p.name || "");
     setCostPrice(String(p.cost_price || 0));
@@ -1310,6 +1318,7 @@ export default function ProductsPage() {
     const catName = p.categories?.name || "";
     setSchemaKey(inferProductTypeSchemaKey(catName, p.type));
     setProductCode(p.product_code || "");
+    setSharedBarcode(p.barcode || p.product_code || "");
     setIsCodeManual(false);
     setName(p.name);
     setCostPrice((p.cost_price || 0).toString());
@@ -1444,9 +1453,11 @@ export default function ProductsPage() {
     try {
       if (isMultiCreate) {
         const cleanType = productType.trim() || activeSchema.typeValue;
+        const resolvedSharedBarcode = sharedBarcode.trim() || cleanCode || null;
         const insertPayloads = variantRows.map((row) => ({
           ...withBranch({
             product_code: row.productCode.trim(),
+            barcode: resolvedSharedBarcode || row.productCode.trim(),
             name: row.name.trim(),
             type: cleanType,
             color: row.primaryValue.trim() || null,
@@ -1521,8 +1532,10 @@ export default function ProductsPage() {
       }
 
       const newStock = Math.max(0, parsedStock);
+      const resolvedBarcode = sharedBarcode.trim() || cleanCode;
       const payload: any = {
         product_code: cleanCode,
+        barcode: resolvedBarcode,
         name: cleanName,
         type: productType.trim() || null,
         color: color.trim() || null,
@@ -1895,26 +1908,39 @@ export default function ProductsPage() {
               filteredProducts.map((p: any) => (
                 <TableRow key={p.id} className="border-b border-gray-50 hover:bg-gray-50 dark:hover:bg-[#2a303c] dark:bg-[#1e2329]/50">
                   <TableCell className="px-3 py-3 font-semibold text-gray-500 dark:text-gray-400 text-xs whitespace-nowrap">
-                    {tableCodeMode === "barcode" && p.product_code && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(p.product_code)) ? (
-                      <button
-                        type="button"
-                        onClick={() => setPrintProduct(p)}
-                        title="Klik untuk cetak / ganti format label"
-                        className="bg-white px-2 py-1 rounded border border-gray-200 hover:border-blue-400 transition-colors inline-flex items-center"
-                      >
-                        <Barcode
-                          value={formatBarcodeRenderValue(p.product_code)}
-                          format="CODE128"
-                          width={1.1}
-                          height={24}
-                          fontSize={9}
-                          margin={1}
-                          background="transparent"
-                        />
-                      </button>
-                    ) : (
-                      p.product_code
-                    )}
+                    {(() => {
+                      const barcodeVal = (p.barcode || p.product_code || "").trim();
+                      if (tableCodeMode === "barcode" && barcodeVal && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(barcodeVal))) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setPrintProduct(p)}
+                            title={`Barcode bersama: ${barcodeVal} (Klik untuk cetak label)`}
+                            className="bg-white px-2 py-1 rounded border border-gray-200 hover:border-blue-400 transition-colors inline-flex items-center"
+                          >
+                            <Barcode
+                              value={formatBarcodeRenderValue(barcodeVal)}
+                              format="CODE128"
+                              width={1.1}
+                              height={24}
+                              fontSize={9}
+                              margin={1}
+                              background="transparent"
+                            />
+                          </button>
+                        );
+                      }
+                      return (
+                        <div className="space-y-0.5">
+                          <div className="font-mono">{p.product_code}</div>
+                          {p.barcode && p.barcode !== p.product_code && (
+                            <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
+                              BC: {p.barcode}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="px-3 py-3 min-w-[160px]">
                     <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">{p.name}</div>
@@ -2211,7 +2237,7 @@ export default function ProductsPage() {
                   <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
                     2. Pilih {activeSchema.primaryLabel} &amp; {activeSchema.secondaryLabel} ({activeSchema.typeValue})
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] text-gray-500">Prefix Kode:</span>
                     <input
                       type="text"
@@ -2220,6 +2246,22 @@ export default function ProductsPage() {
                       placeholder="sf-0014"
                       className="w-24 px-2 py-1 border rounded bg-white dark:bg-[#1e2329] text-xs font-mono"
                     />
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">Barcode Bersama:</span>
+                    <input
+                      type="text"
+                      value={sharedBarcode}
+                      onChange={(e) => setSharedBarcode(e.target.value)}
+                      placeholder="Sama semua varian"
+                      title="1 barcode dipakai bersama semua minus & warna produk ini"
+                      className="w-32 px-2 py-1 border border-emerald-300 dark:border-emerald-800 rounded bg-white dark:bg-[#1e2329] text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSharedBarcode(generateRetailBarcode(products.map((p: any) => p.barcode || p.product_code || "")))}
+                      className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
+                    >
+                      899
+                    </button>
                   </div>
                 </div>
                 <p className="text-[11px] text-blue-800/80 dark:text-blue-300/80">{activeSchema.helperText}</p>
@@ -2522,6 +2564,32 @@ export default function ProductsPage() {
                       className={`w-full px-3 py-2 border rounded-lg bg-gray-50/50 dark:bg-[#1e2329] font-mono text-sm ${formErrors.productCode ? 'border-red-500 ring-1 ring-red-400' : ''}`} 
                     />
                     {formErrors.productCode && <p className="text-[11px] text-red-600 font-semibold mt-1">{formErrors.productCode}</p>}
+                    <div className="mt-2">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                          Barcode Bersama (Sama walau Minus/Warna beda)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setSharedBarcode(generateRetailBarcode(products.map((p: any) => p.barcode || p.product_code || "")))}
+                          className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
+                        >
+                          Generate 899
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Kosong = ikut Kode Barang / scan barcode produk..."
+                        value={sharedBarcode}
+                        onChange={(e) => setSharedBarcode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                          }
+                        }}
+                        className="w-full px-3 py-1.5 border border-emerald-200 dark:border-emerald-800/70 rounded-lg bg-emerald-50/40 dark:bg-[#1e2329] font-mono text-xs"
+                      />
+                    </div>
                     {excelMatchedInfo && (
                       <p className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 inline-block animate-pulse"></span>
@@ -2761,18 +2829,21 @@ export default function ProductsPage() {
           </div>
 
           <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-[#1e2329] border border-gray-200 dark:border-gray-800 rounded-xl my-2">
-            {labelSize === "33x15" ? (
+            {(() => {
+              const activePrintBarcode = (printProduct?.barcode || printProduct?.product_code || "").trim();
+              if (labelSize === "33x15") {
+                return (
               <div
                 id="barcode-preview-area"
                 className="bg-white rounded-md shadow-sm border-2 border-dashed border-slate-300 px-2.5 py-1.5 flex items-center justify-center overflow-hidden"
                 style={{ width: "264px", height: "120px" }}
               >
-                {printProduct?.product_code && (
+                {activePrintBarcode && printProduct && (
                   labelFormat === "qr" ? (
                     <div className="flex items-center gap-3 w-full h-full">
                       <div className="shrink-0 bg-white flex items-center justify-center">
                         <QRCodeSVG
-                          value={normalizeScanCode(printProduct.product_code)}
+                          value={normalizeScanCode(activePrintBarcode)}
                           size={88}
                           level="M"
                           bgColor="#ffffff"
@@ -2782,7 +2853,7 @@ export default function ProductsPage() {
                       <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5 text-left">
                         <p className="font-bold text-gray-900 text-xs leading-tight line-clamp-2">{printProduct.name}</p>
                         <p className="text-sm font-extrabold text-gray-900">Rp {(printProduct.price_regular || 0).toLocaleString('id-ID')}</p>
-                        <p className="font-mono text-[11px] font-bold text-gray-700 uppercase truncate">{normalizeScanCode(printProduct.product_code)}</p>
+                        <p className="font-mono text-[11px] font-bold text-gray-700 uppercase truncate">{normalizeScanCode(activePrintBarcode)}</p>
                       </div>
                     </div>
                   ) : labelFormat === "code" ? (
@@ -2790,12 +2861,12 @@ export default function ProductsPage() {
                       <p className="font-bold text-gray-900 text-xs leading-tight line-clamp-1 max-w-full">{printProduct.name}</p>
                       <div className="flex items-center justify-center gap-2.5">
                         <span className="px-2.5 py-0.5 border-2 border-slate-900 rounded font-mono font-extrabold text-sm text-slate-900 uppercase">
-                          {normalizeScanCode(printProduct.product_code)}
+                          {normalizeScanCode(activePrintBarcode)}
                         </span>
                         <span className="text-sm font-extrabold text-gray-900">Rp {(printProduct.price_regular || 0).toLocaleString('id-ID')}</span>
                       </div>
                     </div>
-                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(printProduct.product_code)) ? (
+                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(activePrintBarcode)) ? (
                     <div className="flex flex-col justify-between items-center w-full h-full py-0.5">
                       <div className="flex items-baseline justify-between gap-2 w-full">
                         <p className="font-bold text-gray-900 text-[11px] truncate text-left flex-1">{printProduct.name}</p>
@@ -2803,7 +2874,7 @@ export default function ProductsPage() {
                       </div>
                       <div className="w-full flex justify-center overflow-hidden">
                         <Barcode
-                          value={formatBarcodeRenderValue(printProduct.product_code)}
+                          value={formatBarcodeRenderValue(activePrintBarcode)}
                           format="CODE128"
                           width={1.35}
                           height={46}
@@ -2813,7 +2884,7 @@ export default function ProductsPage() {
                         />
                       </div>
                       <span className="font-mono text-[11px] font-bold text-gray-800 uppercase tracking-wider leading-none">
-                        {normalizeScanCode(printProduct.product_code)}
+                        {normalizeScanCode(activePrintBarcode)}
                       </span>
                     </div>
                   ) : (
@@ -2823,33 +2894,35 @@ export default function ProductsPage() {
                   )
                 )}
               </div>
-            ) : (
+                );
+              }
+              return (
               <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 flex flex-col items-center max-w-[270px] w-full" id="barcode-preview-area">
                 <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Septy Softlens</span>
                 <p className="font-bold text-center text-gray-900 text-sm mb-1 leading-tight line-clamp-2">{printProduct?.name}</p>
                 <p className="text-sm font-extrabold text-blue-600 mb-2">Rp {(printProduct?.price_regular || 0).toLocaleString('id-ID')}</p>
-                {printProduct?.product_code && (
+                {activePrintBarcode && printProduct && (
                   labelFormat === "code" ? (
                     <div className="px-3.5 py-1.5 border-2 border-slate-900 rounded-md font-mono font-extrabold text-base tracking-wider text-slate-900 uppercase">
-                      {normalizeScanCode(printProduct.product_code)}
+                      {normalizeScanCode(activePrintBarcode)}
                     </div>
                   ) : labelFormat === "qr" ? (
                     <div className="flex flex-col items-center gap-1.5">
                       <QRCodeSVG
-                        value={normalizeScanCode(printProduct.product_code)}
+                        value={normalizeScanCode(activePrintBarcode)}
                         size={88}
                         level="M"
                         bgColor="#ffffff"
                         fgColor="#000000"
                       />
                       <span className="font-mono text-xs font-bold text-gray-800 tracking-wider uppercase">
-                        {normalizeScanCode(printProduct.product_code)}
+                        {normalizeScanCode(activePrintBarcode)}
                       </span>
                     </div>
-                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(printProduct.product_code)) ? (
+                  ) : /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(activePrintBarcode)) ? (
                     <div className="w-full flex justify-center overflow-x-auto">
                       <Barcode
-                        value={formatBarcodeRenderValue(printProduct.product_code)}
+                        value={formatBarcodeRenderValue(activePrintBarcode)}
                         format="CODE128"
                         width={1.55}
                         height={46}
@@ -2865,7 +2938,8 @@ export default function ProductsPage() {
                   )
                 )}
               </div>
-            )}
+              );
+            })()}
             <p className="text-[11px] text-gray-500 dark:text-gray-400 text-center mt-2.5 leading-snug">
               {labelSize === "33x15"
                 ? "Layout khusus stiker 33×15 mm: pas 1 stiker tanpa terpotong ke stiker berikutnya."
@@ -2884,7 +2958,7 @@ export default function ProductsPage() {
                 printProductLabel({
                   name: printProduct.name,
                   price: printProduct.price_regular || 0,
-                  code: printProduct.product_code,
+                  code: printProduct.barcode || printProduct.product_code,
                   storeName: "Septy Softlens",
                   codeFormat: labelFormat,
                   labelSize,

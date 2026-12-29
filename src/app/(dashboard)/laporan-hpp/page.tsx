@@ -36,6 +36,7 @@ import {
 import {
   aggregateSalesByProduct,
   buildCatalogHppRows,
+  groupHppSalesRowsByProduct,
   HppCatalogProductRow,
   HppProductRecord,
   HppSaleRecord,
@@ -119,6 +120,7 @@ export default function LaporanHppPage() {
     priceVip: number;
     salesRow?: HppSalesProductRow;
   } | null>(null);
+  const [groupByProduct, setGroupByProduct] = useState(true);
 
   useEffect(() => {
     if (!authLoading && role && role !== "owner") {
@@ -204,7 +206,7 @@ export default function LaporanHppPage() {
           let prodQuery = supabase
             .from("products")
             .select(
-              "id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, category_id, branch_id, categories(name)"
+              "id, product_code, barcode, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, category_id, branch_id, categories(name)"
             )
             .is("deleted_at", null)
             .order("name")
@@ -222,7 +224,7 @@ export default function LaporanHppPage() {
               `id, receipt_number, invoice_number, status, branch_id, subtotal, discount, discount_amount, total_amount, created_at,
                sale_items(
                  id, product_id, qty, price, price_at_sale, cost_at_sale, discount_item, subtotal,
-                 products(id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))
+                 products(id, product_code, barcode, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))
                )`
             )
             .order("created_at", { ascending: false })
@@ -244,7 +246,7 @@ export default function LaporanHppPage() {
             .from("stock_movements")
             .select(
               `id, product_id, movement_type, qty_change, reference_table, reference_id, notes, branch_id, created_at,
-               products(id, product_code, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))`
+               products(id, product_code, barcode, name, brand, type, color, sku, cost_price, price_regular, price_gold, price_vip, stock_global, min_stock, expiry_date, categories(name))`
             )
             .in("movement_type", ["SALE", "SALE_CANCEL", "SALE_DELETE"])
             .order("created_at", { ascending: false })
@@ -328,9 +330,14 @@ export default function LaporanHppPage() {
     };
   }, [sales, stockMovements, productMap]);
 
-  const allSalesRows = useMemo(
+  const rawSalesRows = useMemo(
     () => aggregateSalesByProduct(combinedSales, productMap),
     [combinedSales, productMap]
+  );
+
+  const allSalesRows = useMemo(
+    () => (groupByProduct ? groupHppSalesRowsByProduct(rawSalesRows) : rawSalesRows),
+    [rawSalesRows, groupByProduct]
   );
 
   const allCatalogRows = useMemo(
@@ -352,7 +359,9 @@ export default function LaporanHppPage() {
       if (!q) return true;
       return (
         row.productCode.toLowerCase().includes(q) ||
+        (row.barcode || "").toLowerCase().includes(q) ||
         row.name.toLowerCase().includes(q) ||
+        (row.variantSummary || "").toLowerCase().includes(q) ||
         row.categoryName.toLowerCase().includes(q) ||
         row.brand.toLowerCase().includes(q) ||
         row.sku.toLowerCase().includes(q)
@@ -443,7 +452,9 @@ export default function LaporanHppPage() {
   };
 
   const openDetailFromCatalog = (row: HppCatalogProductRow) => {
-    const matchedSale = allSalesRows.find((s) => s.productId === row.id);
+    const matchedSale =
+      rawSalesRows.find((s) => s.productId === row.id) ||
+      allSalesRows.find((s) => s.productId === row.id);
     setDetailModalData({
       productCode: row.productCode,
       name: row.name,
@@ -706,6 +717,18 @@ export default function LaporanHppPage() {
             {/* Period Presets (for Sales Tab) or Quick Catalog Filters */}
             {activeTab === "sales" ? (
               <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setGroupByProduct((prev) => !prev)}
+                  title="Gabungkan semua ukuran minus/warna milik 1 produk menjadi 1 baris ringkas"
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                    groupByProduct
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-gray-50 dark:bg-[#1e2329] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:bg-gray-100"
+                  }`}
+                >
+                  {groupByProduct ? "✓ Gabung 1 Produk" : "Per Varian/Minus"}
+                </button>
                 {(
                   [
                     { key: "all", label: "Semua Periode" },
@@ -919,6 +942,11 @@ export default function LaporanHppPage() {
                           <div className="font-bold text-gray-900 dark:text-gray-100 leading-snug">
                             {row.name}
                           </div>
+                          {row.variantSummary && (
+                            <div className="text-[10px] font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/60 rounded px-1.5 py-0.5 mt-1 leading-snug">
+                              Varian terjual: {row.variantSummary}
+                            </div>
+                          )}
                           <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span>HPP/pcs: <strong className="text-gray-700 dark:text-gray-300">{formatRp(row.avgUnitHppSold)}</strong></span>
                             <span>• Jual/pcs: {formatRp(row.avgSellPrice)}</span>

@@ -9,6 +9,7 @@
 export interface HppProductRecord {
   id: string;
   product_code?: string | null;
+  barcode?: string | null;
   name?: string | null;
   brand?: string | null;
   type?: string | null;
@@ -77,6 +78,7 @@ export interface HppSalesProductRow {
   key: string;
   productId: string | null;
   productCode: string;
+  barcode?: string;
   name: string;
   categoryName: string;
   brand: string;
@@ -100,6 +102,8 @@ export interface HppSalesProductRow {
   marginPercent: number;
   transactionCount: number;
   hasZeroHpp: boolean;
+  variantCount?: number;
+  variantSummary?: string;
 }
 
 export interface HppSalesSummary {
@@ -342,6 +346,7 @@ export function aggregateSalesByProduct(
           key,
           productId,
           productCode,
+          barcode: prod?.barcode || productCode,
           name,
           categoryName: getCategoryName(prod?.categories),
           brand: prod?.brand || "",
@@ -400,6 +405,100 @@ export function aggregateSalesByProduct(
   }
 
   return result.sort((a, b) => b.penjualan - a.penjualan || a.name.localeCompare(b.name));
+}
+
+function stripVariantSuffix(name: string, color?: string, sku?: string): string {
+  const n = (name || "Produk").trim();
+  const c = (color || "").trim();
+  const s = (sku || "").trim();
+  if (c && s) {
+    const escaped = `${c}\\s*\\(${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`;
+    const stripped = n.replace(new RegExp(`\\s*-\\s*${escaped}$`, "i"), "").trim();
+    if (stripped) return stripped;
+  }
+  if (c) {
+    const escapedC = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const stripped = n.replace(new RegExp(`\\s*-\\s*${escapedC}(?:\\s*\\([^)]+\\))?$`, "i"), "").trim();
+    if (stripped) return stripped;
+  }
+  const parenVariant = n.replace(/\s*-\s*[^-]+\([^)]+\)\s*$/, "").trim();
+  return parenVariant || n;
+}
+
+/**
+ * Merges variant HPP sales rows that share the same barcode (or base product name)
+ * into a single consolidated product row while preserving exact totals.
+ */
+export function groupHppSalesRowsByProduct(rows: HppSalesProductRow[]): HppSalesProductRow[] {
+  const grouped = new Map<
+    string,
+    HppSalesProductRow & { _variants: string[]; _seenProductIds: Set<string> }
+  >();
+
+  for (const row of rows || []) {
+    const baseName = stripVariantSuffix(row.name, row.color, row.sku);
+    const effBarcode = (row.barcode || row.productCode || "").trim();
+    const gKey = effBarcode
+      ? `bc:${effBarcode.toLowerCase()}|${baseName.toLowerCase()}`
+      : `name:${baseName.toLowerCase()}`;
+
+    const vLabel = [row.color, row.sku].filter(Boolean).join(" ").trim();
+    const vText = vLabel ? `${vLabel} (${row.qtySold})` : `${row.name} (${row.qtySold})`;
+
+    let entry = grouped.get(gKey);
+    if (!entry) {
+      entry = {
+        ...row,
+        key: gKey,
+        productCode: effBarcode || row.productCode,
+        name: baseName,
+        stockGlobal: 0,
+        qtySold: 0,
+        penjualan: 0,
+        modalHpp: 0,
+        diskon: 0,
+        laba: 0,
+        variantCount: 0,
+        _variants: [],
+        _seenProductIds: new Set<string>(),
+      };
+      grouped.set(gKey, entry);
+    }
+
+    if (!row.productId || !entry._seenProductIds.has(row.productId)) {
+      entry.stockGlobal += row.stockGlobal;
+      if (row.productId) entry._seenProductIds.add(row.productId);
+    }
+    entry.qtySold += row.qtySold;
+    entry.penjualan += row.penjualan;
+    entry.modalHpp += row.modalHpp;
+    entry.diskon += row.diskon;
+    entry.transactionCount = Math.max(entry.transactionCount, row.transactionCount);
+    entry.hasZeroHpp = entry.hasZeroHpp || row.hasZeroHpp;
+    entry.variantCount = (entry.variantCount || 0) + 1;
+    if (vLabel || row.name !== baseName) {
+      entry._variants.push(vText);
+    }
+  }
+
+  return Array.from(grouped.values())
+    .map(({ _variants, _seenProductIds, ...rest }) => {
+      const netSales = rest.penjualan - rest.diskon;
+      const laba = netSales - rest.modalHpp;
+      const marginPercent = netSales > 0 ? (laba / netSales) * 100 : 0;
+      const avgUnitHppSold = rest.qtySold > 0 ? rest.modalHpp / rest.qtySold : rest.unitHppCurrent;
+      const avgSellPrice = rest.qtySold > 0 ? rest.penjualan / rest.qtySold : rest.priceRegular;
+      return {
+        ...rest,
+        laba,
+        marginPercent,
+        avgUnitHppSold,
+        avgSellPrice,
+        hasZeroHpp: rest.modalHpp <= 0,
+        variantSummary: _variants.join(", "),
+      };
+    })
+    .sort((a, b) => b.penjualan - a.penjualan || a.name.localeCompare(b.name));
 }
 
 export function summarizeHppSalesRows(rows: HppSalesProductRow[]): HppSalesSummary {

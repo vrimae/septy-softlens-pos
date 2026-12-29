@@ -20,6 +20,8 @@ import { ReceiptTextPreview } from "@/components/receipt-text-preview";
 import {
   ArchivedHistoryMovement,
   HistorySaleRecord,
+  buildSoldProductsRecap,
+  groupHistoryReceiptItems,
   mergeSalesWithArchivedHistory,
   toLocalDateKey,
 } from "@/lib/sales-history";
@@ -50,6 +52,7 @@ export default function RiwayatTransaksiPage() {
   const [restoreStock, setRestoreStock] = useState<boolean>(true);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [activeViewTab, setActiveViewTab] = useState<"transactions" | "products">("transactions");
   const [paper, setPaper] = useState<PaperWidth>(58);
   const [isPrinting, setIsPrinting] = useState(false);
   const [isBluetoothPrinting, setIsBluetoothPrinting] = useState(false);
@@ -92,14 +95,14 @@ export default function RiwayatTransaksiPage() {
       fetchAllPages<any>((from, to) =>
         supabase
           .from("sales")
-          .select("*, customers(name, customer_level), sale_items(*, products(name, product_code, price_regular)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
+          .select("*, customers(name, customer_level), sale_items(*, products(name, product_code, barcode, type, color, sku, price_regular)), sale_payments(*), cashier:profiles(id, full_name, role, email)")
           .order("created_at", { ascending: false })
           .range(from, to) as any
       ),
       fetchAllPages<ArchivedHistoryMovement>((from, to) =>
         supabase
           .from("stock_movements")
-          .select("id, product_id, movement_type, qty_change, reference_table, reference_id, notes, created_by, created_at, products(name, product_code, price_regular), cashier:profiles(id, full_name, role, email)")
+          .select("id, product_id, movement_type, qty_change, reference_table, reference_id, notes, created_by, created_at, products(name, product_code, barcode, type, color, sku, price_regular), cashier:profiles(id, full_name, role, email)")
           .in("movement_type", ["SALE", "SALE_CANCEL", "SALE_DELETE"])
           .order("created_at", { ascending: false })
           .range(from, to) as any
@@ -305,13 +308,14 @@ export default function RiwayatTransaksiPage() {
   });
 
   const archivedShownCount = filtered.filter((t) => t.isArchived).length;
+  const soldProductsRecap = buildSoldProductsRecap(filtered);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 tracking-normal">Riwayat Transaksi</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">Pantau riwayat penjualan per role, per tanggal, dan cetak ulang struk.</p>
+          <p className="text-gray-500 dark:text-gray-400 mt-1">Pantau riwayat penjualan per role, per tanggal, rekap produk terjual (1 produk 1 baris), dan cetak ulang struk.</p>
         </div>
         <button
           onClick={() => mutate()}
@@ -319,6 +323,32 @@ export default function RiwayatTransaksiPage() {
           className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-[#13151a] border border-gray-200 dark:border-gray-800 rounded-xl text-sm font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-[#2a303c] transition-colors shadow-sm self-start disabled:opacity-60"
         >
           <RefreshCw className={`h-4 w-4 ${isValidating ? "animate-spin" : ""}`} /> Muat Ulang Data
+        </button>
+      </div>
+
+      {/* Tab Tampilan Riwayat: Per Struk vs Produk Terjual (1 Produk 1 Baris) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveViewTab("transactions")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+            activeViewTab === "transactions"
+              ? "bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600 shadow-xs"
+              : "bg-white dark:bg-[#13151a] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:bg-gray-50"
+          }`}
+        >
+          Riwayat per Struk ({filtered.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveViewTab("products")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+            activeViewTab === "products"
+              ? "bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600 shadow-xs"
+              : "bg-white dark:bg-[#13151a] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:bg-gray-50"
+          }`}
+        >
+          Produk Terjual (1 Baris / Produk: {soldProductsRecap.length})
         </button>
       </div>
 
@@ -408,6 +438,65 @@ export default function RiwayatTransaksiPage() {
           </div>
         )}
 
+        {activeViewTab === "products" ? (
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-gray-50 dark:bg-[#1e2329]/50 hover:bg-gray-50 dark:hover:bg-[#2a303c] border-b-0 border-t border-gray-100 dark:border-gray-800/50">
+                <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 whitespace-nowrap">Barcode / Kode</TableHead>
+                <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 whitespace-nowrap">Nama Produk &amp; Rincian Varian / Minus Terjual</TableHead>
+                <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-center whitespace-nowrap">Transaksi</TableHead>
+                <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-right whitespace-nowrap">Qty Terjual</TableHead>
+                <TableHead className="font-bold text-gray-700 dark:text-gray-300 py-3.5 px-3 text-right whitespace-nowrap">Total Penjualan</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center py-16 text-gray-400">
+                    <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-2 text-slate-600" />
+                    Memuat rekap produk terjual...
+                  </TableCell>
+                </TableRow>
+              ) : soldProductsRecap.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center py-16 text-gray-500 dark:text-gray-400 font-medium border-b-0">
+                    Belum ada produk terjual pada filter/tanggal ini.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                soldProductsRecap.map((item) => (
+                  <TableRow key={item.groupKey} className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50/70 dark:hover:bg-[#1e2329]">
+                    <TableCell className="px-3 py-3 font-mono text-xs font-semibold text-gray-600 dark:text-gray-400 whitespace-nowrap">
+                      {item.displayCode}
+                    </TableCell>
+                    <TableCell className="px-3 py-3 min-w-[240px]">
+                      <div className="font-bold text-gray-900 dark:text-gray-100">{item.baseName}</div>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {item.variants.map((v, vIdx) => (
+                          <span
+                            key={vIdx}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            {v.label}: {v.qty} pcs
+                          </span>
+                        ))}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-3 text-center text-xs font-semibold text-gray-700 dark:text-gray-300 whitespace-nowrap">
+                      {item.transactionCount} trx
+                    </TableCell>
+                    <TableCell className="px-3 py-3 text-right font-bold tabular-nums text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                      {item.totalQty} pcs
+                    </TableCell>
+                    <TableCell className="px-3 py-3 text-right font-bold tabular-nums text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                      Rp {Math.round(item.totalAmount).toLocaleString("id-ID")}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        ) : (
         <Table>
           <TableHeader>
             <TableRow className="bg-gray-50 dark:bg-[#1e2329]/50 hover:bg-gray-50 dark:hover:bg-[#2a303c] border-b-0 border-t border-gray-100 dark:border-gray-800/50">
@@ -555,6 +644,7 @@ export default function RiwayatTransaksiPage() {
             )}
           </TableBody>
         </Table>
+        )}
       </div>
 
       {/* Modal Detail & Cetak Struk */}
@@ -632,14 +722,33 @@ export default function RiwayatTransaksiPage() {
               </div>
 
               {/* Items */}
-              <div className="space-y-2 border-b pb-3 max-h-44 overflow-y-auto">
-                {selectedTrx.sale_items?.map((item, idx) => (
-                  <div key={idx} className="flex justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-gray-800 dark:text-gray-200">{item.products?.name || "Produk"}</p>
-                      <p className="text-gray-400">{item.qty} x Rp {item.price_at_sale?.toLocaleString("id-ID")}</p>
+              <div className="space-y-2 border-b pb-3 max-h-52 overflow-y-auto">
+                {groupHistoryReceiptItems(selectedTrx.sale_items || []).map((item, idx) => (
+                  <div key={`${item.groupKey}-${idx}`} className="flex justify-between gap-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-gray-800 dark:text-gray-200">
+                        {item.baseName}{" "}
+                        {item.displayCode && (
+                          <span className="font-mono text-[10px] font-normal text-gray-400">({item.displayCode})</span>
+                        )}
+                      </p>
+                      <p className="text-gray-500">Total {item.qty} pcs</p>
+                      {item.variants.length > 1 || (item.variants[0]?.label && item.variants[0].label !== item.baseName) ? (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {item.variants.map((v, vIdx) => (
+                            <span
+                              key={vIdx}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-700 dark:text-slate-300 font-medium"
+                            >
+                              {v.label} ({v.qty}x Rp {Math.round(v.subtotal / Math.max(1, v.qty)).toLocaleString("id-ID")})
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-gray-400">{item.qty} x Rp {item.price_at_sale.toLocaleString("id-ID")}</p>
+                      )}
                     </div>
-                    <span className="font-bold text-gray-900 dark:text-gray-100">Rp {item.subtotal?.toLocaleString("id-ID")}</span>
+                    <span className="font-bold text-gray-900 dark:text-gray-100 shrink-0">Rp {item.subtotal.toLocaleString("id-ID")}</span>
                   </div>
                 ))}
               </div>
