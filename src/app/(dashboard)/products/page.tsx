@@ -17,6 +17,7 @@ import useSWR, { mutate as globalMutate } from "swr";
 import { printProductLabel, LabelPaperSize } from "@/lib/receipt";
 import { calculateAutoMemberPrices } from "@/lib/pricing";
 import { formatBarcodeRenderValue, generateRetailBarcode, normalizeScanCode } from "@/lib/barcode";
+import { extractBaseProductName } from "@/lib/sales-history";
 import {
   buildStockOutChecklistText,
   buildVariantName,
@@ -296,6 +297,7 @@ export default function ProductsPage() {
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingSourceProduct, setEditingSourceProduct] = useState<Product | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Form Fields
@@ -1042,6 +1044,7 @@ export default function ProductsPage() {
 
   const handleOpenAddModal = () => {
     setEditingId(null);
+    setEditingSourceProduct(null);
     setSplitSourceProduct(null);
     setDeductFromParentStock(true);
     setEntryMode("multi");
@@ -1072,6 +1075,7 @@ export default function ProductsPage() {
     const catName = p.categories?.name || "";
     const inferredKey = inferProductTypeSchemaKey(catName, p.type);
     setEditingId(null);
+    setEditingSourceProduct(null);
     setSplitSourceProduct(p);
     setDeductFromParentStock(true);
     setEntryMode("multi");
@@ -1079,7 +1083,7 @@ export default function ProductsPage() {
     setProductCode(p.product_code || "");
     setSharedBarcode(p.barcode || p.product_code || "");
     setIsCodeManual(true);
-    setName(p.name || "");
+    setName(extractBaseProductName(p.name, p.color, p.sku));
     setCostPrice(String(p.cost_price || 0));
     setPriceRegular(String(p.price_regular || 0));
     setPriceGold(String(p.price_gold || 0));
@@ -1313,6 +1317,7 @@ export default function ProductsPage() {
 
   const handleOpenEditModal = (p: any) => {
     setEditingId(p.id);
+    setEditingSourceProduct(p);
     setSplitSourceProduct(null);
     setEntryMode("single");
     const catName = p.categories?.name || "";
@@ -2121,35 +2126,45 @@ export default function ProductsPage() {
               </div>
             )}
 
-            {!editingId && (
-              <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-slate-100 dark:bg-[#1a1f26]">
-                <span className="text-xs font-bold text-gray-700 dark:text-gray-300 px-1">Mode Input:</span>
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setEntryMode("multi")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      entryMode === "multi"
-                        ? "bg-blue-600 text-white shadow-xs"
-                        : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
-                    }`}
-                  >
-                    Banyak Warna / Varian Sekaligus
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEntryMode("single")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      entryMode === "single"
-                        ? "bg-slate-900 text-white shadow-xs"
-                        : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
-                    }`}
-                  >
-                    1 Varian Tunggal
-                  </button>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-slate-100 dark:bg-[#1a1f26]">
+              <span className="text-xs font-bold text-gray-700 dark:text-gray-300 px-1">Mode Input:</span>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingId && editingSourceProduct) {
+                      handleOpenSplitVariantModal(editingSourceProduct);
+                    } else {
+                      setEntryMode("multi");
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    entryMode === "multi"
+                      ? "bg-blue-600 text-white shadow-xs"
+                      : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
+                  }`}
+                >
+                  Banyak Warna &amp; Minus Sekaligus
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!editingId && editingSourceProduct) {
+                      handleOpenEditModal(editingSourceProduct);
+                    } else {
+                      setEntryMode("single");
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    entryMode === "single"
+                      ? "bg-slate-900 text-white shadow-xs"
+                      : "text-gray-600 dark:text-gray-300 hover:bg-white/70 dark:hover:bg-white/5"
+                  }`}
+                >
+                  1 Varian Tunggal
+                </button>
               </div>
-            )}
+            </div>
 
             {matchedExcelRowForEdit && (
               <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg flex items-center justify-between text-xs">
@@ -2298,7 +2313,21 @@ export default function ProductsPage() {
                   </div>
 
                   <div className="bg-white dark:bg-[#13151a] p-2.5 rounded-lg border border-blue-100 dark:border-blue-900/50 space-y-2">
-                    <div className="text-xs font-bold text-gray-800 dark:text-gray-200">{activeSchema.secondaryLabel} (Opsional)</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-gray-800 dark:text-gray-200">{activeSchema.secondaryLabel} (Opsional)</div>
+                      {schemaKey === "softlens_normal" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSchemaKey("softlens_minus");
+                            setProductType(PRODUCT_TYPE_SCHEMAS.softlens_minus.typeValue);
+                          }}
+                          className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          + Pilih Minus (-0.50 s/d -4.00)
+                        </button>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
                       {activeSchema.secondaryPresets.map((preset) => {
                         const active = selectedSecondaryPresets.includes(preset);
@@ -2474,8 +2503,23 @@ export default function ProductsPage() {
               <>
                 {/* Detail Spesifikasi Produk per Tipe, Warna & Ukuran (bukan per merek) */}
                 <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/60 space-y-2.5">
-                  <div className="text-[11px] font-bold text-blue-900 dark:text-blue-200">
-                    Spesifikasi Tipe &amp; Varian Produk (cek barang habis per warna/ukuran, bukan per merek)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-blue-900 dark:text-blue-200">
+                      Spesifikasi Tipe &amp; Varian Produk (cek barang habis per warna/ukuran, bukan per merek)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingId && editingSourceProduct) {
+                          handleOpenSplitVariantModal(editingSourceProduct);
+                        } else {
+                          setEntryMode("multi");
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-2xs transition-colors"
+                    >
+                      + Isi Banyak Warna &amp; Minus
+                    </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>

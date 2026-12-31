@@ -22,6 +22,7 @@ import { buildReceiptHtml, printReceipt, printReceiptSmartUsb, printReceiptViaBl
 import { ReceiptTextPreview } from "@/components/receipt-text-preview";
 import { getEffectiveUnitPrice, calculateCartSummary } from "@/lib/pricing";
 import { findAllMatchingProducts, formatBarcodeRenderValue, normalizeScanCode } from "@/lib/barcode";
+import { groupProductsForPosCatalog, PosProductGroup } from "@/lib/pos-variants";
 
 type Product = {
   id: string;
@@ -144,8 +145,13 @@ export default function PosPage() {
 
   // Tombol upselling manual: dikontrol langsung oleh kasir (tidak otomatis aktif sendiri)
   const [isUpselling, setIsUpselling] = useState<boolean>(false);
-  const [variantPickerMatches, setVariantPickerMatches] = useState<Product[]>([]);
-  const [variantPickerCode, setVariantPickerCode] = useState<string>("");
+  const [activeVariantGroup, setActiveVariantGroup] = useState<{
+    group: PosProductGroup<Product>;
+    replaceCartItemId?: string | null;
+    titleHint?: string;
+  } | null>(null);
+  const [selectedVariantColor, setSelectedVariantColor] = useState<string>("ALL");
+  const [selectedVariantMinusFilter, setSelectedVariantMinusFilter] = useState<string>("ALL");
   const totalItemQty = cart.reduce((acc, it) => acc + (it.qty || 1), 0);
 
   useEffect(() => {
@@ -432,6 +438,41 @@ export default function PosPage() {
     return findAllMatchingProducts(products, scannedCode);
   };
 
+  const openVariantPicker = (
+    group: PosProductGroup<Product>,
+    replaceCartItemId: string | null = null,
+    titleHint: string = ""
+  ) => {
+    setSelectedVariantColor("ALL");
+    setSelectedVariantMinusFilter("ALL");
+    setActiveVariantGroup({ group, replaceCartItemId, titleHint });
+  };
+
+  const replaceCartItemWithVariant = (oldItemId: string, nextVariant: Product) => {
+    if (nextVariant.stock_global <= 0) {
+      playBeepSound(false);
+      showFeedback('error', `Stok "${nextVariant.name}" habis!`);
+      return;
+    }
+    setCart((prev) => {
+      const oldItem = prev.find((item) => item.id === oldItemId);
+      const oldQty = oldItem?.qty || 1;
+      if (oldItemId === nextVariant.id) return prev;
+      const withoutOld = prev.filter((item) => item.id !== oldItemId);
+      const existingNext = withoutOld.find((item) => item.id === nextVariant.id);
+      if (existingNext) {
+        const mergedQty = Math.min(nextVariant.stock_global, existingNext.qty + oldQty);
+        return withoutOld.map((item) =>
+          item.id === nextVariant.id ? { ...item, qty: mergedQty } : item
+        );
+      }
+      const nextQty = Math.min(nextVariant.stock_global, oldQty);
+      return [...withoutOld, { ...nextVariant, qty: nextQty }];
+    });
+    playBeepSound(true);
+    showFeedback('success', `✓ Varian dipilih: "${nextVariant.name}"`);
+  };
+
   const findCustomerByBarcode = (scannedCode: string): Customer | undefined => {
     const code = normalizeScanCode(scannedCode).toLowerCase();
     if (!code || code.length < 2) return undefined;
@@ -470,8 +511,16 @@ export default function PosPage() {
       addToCart(matches[0]);
     } else if (matches.length > 1) {
       playBeepSound(true);
-      setVariantPickerCode(trimmed);
-      setVariantPickerMatches(matches);
+      const matchedGroups = groupProductsForPosCatalog(matches);
+      const group =
+        matchedGroups.length === 1
+          ? matchedGroups[0]
+          : groupProductsForPosCatalog(
+              matches.map((m) => ({ ...m, barcode: trimmed }))
+            )[0];
+      if (group) {
+        openVariantPicker(group, null, trimmed);
+      }
     } else {
       playBeepSound(false);
       showFeedback('error', `Produk / Member dengan kode "${trimmed}" tidak ditemukan.`);
@@ -508,7 +557,7 @@ export default function PosPage() {
       }
 
       // Do not intercept if modal is open
-      if (isExpenseModalOpen || isCustomerModalOpen || isCameraScannerOpen || !!receipt || variantPickerMatches.length > 0) {
+      if (isExpenseModalOpen || isCustomerModalOpen || isCameraScannerOpen || !!receipt || !!activeVariantGroup) {
         return;
       }
 
@@ -972,6 +1021,9 @@ export default function PosPage() {
     return matchesSearch && matchesCategory;
   });
 
+  const allProductGroups = groupProductsForPosCatalog(products);
+  const groupedCatalog = groupProductsForPosCatalog(filteredProducts);
+
   return (
     <div className="flex flex-col md:flex-row gap-4 max-w-full pb-10">
       {/* Left Area (Product List) */}
@@ -1179,17 +1231,26 @@ export default function PosPage() {
           </div>
         )}
         
-        {/* Products Grid (Persis 100% seperti gambar referensi pengguna) */}
+        {/* Products Grid (1 Kartu per Produk; Produk Bervarian Buka Pilihan Warna & Minus) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {filteredProducts.map(product => {
-            const inCart = cart.find(c => c.id === product.id);
-            const cartQty = inCart?.qty || 0;
-            const isOutOfStock = product.stock_global <= 0;
+          {groupedCatalog.map(group => {
+            const product = group.primaryProduct;
+            const cartQty = group.variants.reduce((acc, v) => {
+              const found = cart.find(c => c.id === v.id);
+              return acc + (found?.qty || 0);
+            }, 0);
+            const isOutOfStock = group.totalStock <= 0;
 
             return (
               <div 
-                key={product.id} 
-                onClick={() => addToCart(product)}
+                key={group.groupKey} 
+                onClick={() => {
+                  if (group.hasMultipleVariants) {
+                    openVariantPicker(group, null, group.displayBarcode);
+                  } else {
+                    addToCart(group.variants[0]);
+                  }
+                }}
                 className={`bg-white dark:bg-[#13151a] border border-gray-100 dark:border-gray-800 rounded-xl p-4 sm:p-5 cursor-pointer hover:shadow-md hover:border-gray-300 dark:hover:border-gray-700 transition-all flex flex-col justify-between min-h-[125px] select-none active:scale-[0.98] ${
                   cartQty > 0 ? 'ring-2 ring-blue-500/20 border-blue-500' : ''
                 }`}
@@ -1199,7 +1260,7 @@ export default function PosPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {(() => {
-                        const displayBarcode = (product.barcode || product.product_code || "").trim();
+                        const displayBarcode = (group.displayBarcode || product.product_code || "").trim();
                         if (codeDisplayMode === "barcode" && displayBarcode && /^[\x20-\x7E]+$/.test(formatBarcodeRenderValue(displayBarcode))) {
                           return (
                             <div className="bg-white px-1.5 py-0.5 rounded border border-gray-200 max-w-[175px] overflow-hidden">
@@ -1218,7 +1279,7 @@ export default function PosPage() {
                         }
                         return (
                           <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
-                            {product.product_code}
+                            {displayBarcode || product.product_code}
                           </span>
                         );
                       })()}
@@ -1234,16 +1295,27 @@ export default function PosPage() {
                       </span>
                     ) : (
                       <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400 px-2.5 py-0.5 rounded-full uppercase tracking-wide shrink-0">
-                        STOK: {product.stock_global}
+                        STOK: {group.totalStock}
                       </span>
                     )}
                   </div>
 
                   {/* Middle: Product Name + Variant Info */}
                   <h3 className="font-bold text-gray-900 dark:text-gray-100 text-base mt-2 mb-1 line-clamp-1">
-                    {product.name}
+                    {group.displayName}
                   </h3>
-                  {(product.type || product.color || product.sku) ? (
+                  {group.hasMultipleVariants ? (
+                    <div className="flex flex-wrap items-center gap-1 mb-3">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
+                        Pilih Warna / Minus ({group.variants.length} varian)
+                      </span>
+                      {group.colors.length > 0 && (
+                        <span className="text-[10px] text-gray-500 dark:text-gray-400 truncate max-w-[160px]">
+                          {group.colors.slice(0, 3).join(", ")}{group.colors.length > 3 ? ` +${group.colors.length - 3}` : ""}
+                        </span>
+                      )}
+                    </div>
+                  ) : (product.type || product.color || product.sku) ? (
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-3 truncate">
                       {[product.type, product.color, product.sku].filter(Boolean).join(" • ")}
                     </p>
@@ -1284,7 +1356,7 @@ export default function PosPage() {
               </div>
             );
           })}
-          {filteredProducts.length === 0 && (
+          {groupedCatalog.length === 0 && (
             <div className="col-span-full py-20 text-center text-gray-400 bg-white dark:bg-[#13151a] rounded-xl border border-dashed border-gray-200 dark:border-gray-800">
               Tidak ada produk ditemukan.
               {(search || selectedCategory !== "ALL") && (
@@ -1326,10 +1398,35 @@ export default function PosPage() {
                   <p className="text-gray-400 font-medium text-xs sm:text-sm">Belum ada barang di keranjang</p>
                 </div>
               ) : (
-                cart.map(item => (
+                cart.map(item => {
+                  const itemGroup = allProductGroups.find((g) => g.variants.some((v) => v.id === item.id));
+                  return (
                   <div key={item.id} className="flex items-center gap-2.5 py-2">
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-gray-100 leading-snug line-clamp-1 break-words">{item.name}</p>
+                      {(item.color || item.sku || (itemGroup && itemGroup.hasMultipleVariants)) && (
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          {item.color && (
+                            <span className="px-1.5 py-0.2 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 text-[10px] font-bold">
+                              {item.color}
+                            </span>
+                          )}
+                          {item.sku && (
+                            <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                              {item.sku}
+                            </span>
+                          )}
+                          {itemGroup && itemGroup.hasMultipleVariants && (
+                            <button
+                              type="button"
+                              onClick={() => openVariantPicker(itemGroup, item.id, itemGroup.displayBarcode)}
+                              className="px-1.5 py-0.2 rounded bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-bold underline"
+                            >
+                              Pilih / Ganti Warna &amp; Minus
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {(() => {
                         const priceInfo = getEffectiveUnitPrice(item, currentCustomer?.customer_level);
                         if (priceInfo.isMemberPrice) {
@@ -1363,7 +1460,8 @@ export default function PosPage() {
                       <button onClick={() => updateQty(item.id, item.qty + 1)} className="w-6 h-6 flex items-center justify-center bg-white dark:bg-[#13151a] rounded shadow-2xs text-gray-600 dark:text-gray-400 font-bold text-xs">+</button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -2373,93 +2471,227 @@ export default function PosPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Pilih Varian / Minus saat Scan Barcode Bersama */}
+      {/* Modal Pilih Warna & Minus saat Klik Produk / Scan Barcode / Ganti di Keranjang */}
       <Dialog
-        open={variantPickerMatches.length > 0}
+        open={!!activeVariantGroup}
         onOpenChange={(open) => {
           if (!open) {
-            setVariantPickerMatches([]);
-            setVariantPickerCode("");
+            setActiveVariantGroup(null);
           }
         }}
       >
-        <DialogContent className="sm:max-w-[520px] max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
-              <ScanBarcode className="h-5 w-5 text-emerald-600" />
-              Pilih Varian / Minus ({variantPickerCode})
-            </DialogTitle>
-          </DialogHeader>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Ditemukan <strong>{variantPickerMatches.length} varian</strong> dengan barcode yang sama. Klik salah satu varian/minus untuk masuk ke keranjang:
-          </p>
-          <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
-            {variantPickerMatches.map((variant) => {
-              const out = Number(variant.stock_global || 0) <= 0;
-              const unitPrice = getEffectiveUnitPrice(variant, currentCustomer?.customer_level).price;
-              return (
-                <button
-                  key={variant.id}
-                  type="button"
-                  disabled={out}
-                  onClick={() => {
-                    addToCart(variant);
-                    setVariantPickerMatches([]);
-                    setVariantPickerCode("");
-                  }}
-                  className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
-                    out
-                      ? "opacity-50 cursor-not-allowed bg-gray-50 dark:bg-[#1a1d24] border-gray-200 dark:border-gray-800"
-                      : "bg-white dark:bg-[#13151a] border-gray-200 dark:border-gray-800 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 cursor-pointer"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="font-bold text-sm text-gray-900 dark:text-gray-100 truncate">{variant.name}</p>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
-                      <span className="font-mono text-gray-500">{variant.product_code}</span>
-                      {variant.color && (
-                        <span className="px-1.5 py-0.5 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-semibold">
-                          {variant.color}
-                        </span>
-                      )}
-                      {variant.sku && (
-                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold">
-                          {variant.sku}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="font-bold text-sm text-blue-600 dark:text-blue-400">
-                      Rp {Number(unitPrice || 0).toLocaleString("id-ID")}
-                    </p>
-                    <span
-                      className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        out
-                          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
-                          : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                      }`}
-                    >
-                      {out ? "HABIS" : `Stok: ${variant.stock_global}`}
+        <DialogContent className="sm:max-w-[560px] max-h-[88vh] overflow-y-auto">
+          {activeVariantGroup && (() => {
+            const { group, replaceCartItemId } = activeVariantGroup;
+            const visibleVariants = group.variants.filter((v) => {
+              const colorOk =
+                selectedVariantColor === "ALL" ||
+                (v.color || "").trim().toLowerCase() === selectedVariantColor.toLowerCase();
+              const minusOk =
+                selectedVariantMinusFilter === "ALL" ||
+                (v.sku || "").trim().toLowerCase() === selectedVariantMinusFilter.toLowerCase();
+              return colorOk && minusOk;
+            });
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-base">
+                    <ScanBarcode className="h-5 w-5 text-emerald-600 shrink-0" />
+                    <span>
+                      {replaceCartItemId ? "Ganti Warna & Minus — " : "Pilih Warna & Minus — "}
+                      {group.displayName}
+                    </span>
+                  </DialogTitle>
+                </DialogHeader>
+
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+                    <span>
+                      Kode / Barcode: <strong className="font-mono text-gray-800 dark:text-gray-200">{group.displayBarcode || "-"}</strong>
+                    </span>
+                    <span>
+                      Total Stok Tersedia: <strong className="text-emerald-600">{group.totalStock} pcs</strong>
                     </span>
                   </div>
-                </button>
-              );
-            })}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setVariantPickerMatches([]);
-                setVariantPickerCode("");
-              }}
-              className="w-full"
-            >
-              Batal
-            </Button>
-          </DialogFooter>
+
+                  {/* Filter Pilihan Warna */}
+                  {group.colors.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                        1. Pilih Warna:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedVariantColor("ALL")}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                            selectedVariantColor === "ALL"
+                              ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900"
+                              : "bg-gray-50 dark:bg-[#1a1d24] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                          }`}
+                        >
+                          Semua Warna ({group.variants.length})
+                        </button>
+                        {group.colors.map((clr) => (
+                          <button
+                            key={clr}
+                            type="button"
+                            onClick={() => setSelectedVariantColor(clr)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                              selectedVariantColor.toLowerCase() === clr.toLowerCase()
+                                ? "bg-pink-600 text-white border-pink-600"
+                                : "bg-pink-50/70 dark:bg-pink-950/30 text-pink-700 dark:text-pink-300 border-pink-200 dark:border-pink-800 hover:bg-pink-100"
+                            }`}
+                          >
+                            {clr}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filter Pilihan Minus / Ukuran */}
+                  {group.skus.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                        2. Pilih Ukuran / Minus:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedVariantMinusFilter("ALL")}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                            selectedVariantMinusFilter === "ALL"
+                              ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900"
+                              : "bg-gray-50 dark:bg-[#1a1d24] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                          }`}
+                        >
+                          Semua
+                        </button>
+                        {group.skus.map((sk) => (
+                          <button
+                            key={sk}
+                            type="button"
+                            onClick={() => setSelectedVariantMinusFilter(sk)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                              selectedVariantMinusFilter.toLowerCase() === sk.toLowerCase()
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100"
+                            }`}
+                          >
+                            {sk}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Daftar Varian Cocok */}
+                  <div className="space-y-2 max-h-[42vh] overflow-y-auto pr-1 pt-1">
+                    {visibleVariants.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-gray-400 border border-dashed rounded-xl">
+                        Tidak ada kombinasi warna &amp; minus yang cocok.
+                      </div>
+                    ) : (
+                      visibleVariants.map((variant) => {
+                        const out = Number(variant.stock_global || 0) <= 0;
+                        const unitPrice = getEffectiveUnitPrice(variant, currentCustomer?.customer_level).price;
+                        const inCartQty = cart.find((c) => c.id === variant.id)?.qty || 0;
+
+                        return (
+                          <div
+                            key={variant.id}
+                            className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                              out
+                                ? "opacity-55 bg-gray-50 dark:bg-[#1a1d24] border-gray-200 dark:border-gray-800"
+                                : "bg-white dark:bg-[#13151a] border-gray-200 dark:border-gray-800 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={out}
+                              onClick={() => {
+                                if (replaceCartItemId) {
+                                  replaceCartItemWithVariant(replaceCartItemId, variant);
+                                } else {
+                                  addToCart(variant);
+                                }
+                                setActiveVariantGroup(null);
+                              }}
+                              className="flex-1 min-w-0 text-left disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="font-bold text-sm text-gray-900 dark:text-gray-100 truncate">
+                                  {variant.name}
+                                </p>
+                                {inCartQty > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                                    Di keranjang: {inCartQty}x
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
+                                <span className="font-mono text-gray-500">{variant.product_code}</span>
+                                {variant.color && (
+                                  <span className="px-1.5 py-0.5 rounded bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 font-semibold">
+                                    Warna: {variant.color}
+                                  </span>
+                                )}
+                                {variant.sku && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-semibold">
+                                    {variant.sku}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <p className="font-bold text-sm text-blue-600 dark:text-blue-400">
+                                  Rp {Number(unitPrice || 0).toLocaleString("id-ID")}
+                                </p>
+                                <span
+                                  className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    out
+                                      ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+                                      : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  }`}
+                                >
+                                  {out ? "HABIS" : `Stok: ${variant.stock_global}`}
+                                </span>
+                              </div>
+                              {!replaceCartItemId && !out && (
+                                <button
+                                  type="button"
+                                  onClick={() => addToCart(variant)}
+                                  title="Tambah +1 lagi tanpa menutup popup (untuk sepasang beda minus)"
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs whitespace-nowrap"
+                                >
+                                  +1 Lagi
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setActiveVariantGroup(null)}
+                    className="w-full"
+                  >
+                    Tutup
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>
