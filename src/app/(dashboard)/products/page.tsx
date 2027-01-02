@@ -2324,11 +2324,11 @@ export default function ProductsPage() {
                           }}
                           className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
                         >
-                          + Pilih Minus (-0.50 s/d -4.00)
+                          + Pilih Minus (-0.25 s/d -6.00)
                         </button>
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
                       {activeSchema.secondaryPresets.map((preset) => {
                         const active = selectedSecondaryPresets.includes(preset);
                         return (

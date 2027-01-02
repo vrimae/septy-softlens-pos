@@ -17,6 +17,12 @@ test("inferProductTypeSchemaKey maps categories/types without brand grouping", (
   assert.equal(inferProductTypeSchemaKey("Softlens Tool", null), "cairan_alat");
   assert.equal(inferProductTypeSchemaKey("Aksesoris", null), "aksesoris");
   assert.equal(PRODUCT_TYPE_SCHEMAS.softlens_normal.primaryLabel, "Warna / Motif");
+  const minus = PRODUCT_TYPE_SCHEMAS.softlens_minus.secondaryPresets;
+  assert.ok(minus.includes("-0.25"));
+  assert.ok(minus.includes("-3.25"));
+  assert.ok(minus.includes("-3.50"));
+  assert.ok(minus.includes("-3.75"));
+  assert.ok(minus.includes("-6.00"));
 });
 
 test("buildVariantName and buildVariantProductCode generate clean per-color unique variants", () => {
